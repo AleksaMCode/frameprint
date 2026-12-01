@@ -4,11 +4,18 @@
 //! is added to its stripe's linear-light mean, and each mean becomes that
 //! stripe's colour. Frames are added in decoding order, so the result is the
 //! same on every run and every machine.
+//!
+//! Black bars are cropped away first (see [`CropMode`]), so they do not darken
+//! every stripe.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use crate::colour::{LinearMean, LinearRgb, Srgb8};
-use crate::video::{self, ChunkPlan, Frame, FrameRequest, Progress, probe, read_frames};
+use crate::video::{
+    self, ChunkPlan, Crop, Frame, FrameRequest, Progress, detect_crop, probe, read_frames,
+};
 
 /// Width frames are decoded at for analysis. Averaging only needs a small
 /// picture, and small frames make decoding much cheaper to pass around.
@@ -28,6 +35,63 @@ pub enum Error {
         /// The input file.
         input: PathBuf,
     },
+    /// A manual crop does not fit inside the video frame.
+    #[error("crop {crop} does not fit inside the {width}×{height} video")]
+    CropOutsideFrame {
+        /// The requested crop.
+        crop: Crop,
+        /// Video width.
+        width: u32,
+        /// Video height.
+        height: u32,
+    },
+}
+
+/// How to deal with black bars around the picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CropMode {
+    /// Detect letterbox and pillarbox bars and crop them (the default).
+    #[default]
+    Auto,
+    /// Use the whole frame.
+    Off,
+    /// Use this crop.
+    Manual(Crop),
+}
+
+impl FromStr for CropMode {
+    type Err = String;
+
+    /// Parses `auto`, `off`, or a crop as `W:H:X:Y`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.trim() {
+            "auto" => Ok(Self::Auto),
+            "off" => Ok(Self::Off),
+            other => other
+                .parse()
+                .map(Self::Manual)
+                .map_err(|err| format!("expected auto, off or W:H:X:Y: {err}")),
+        }
+    }
+}
+
+impl fmt::Display for CropMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Off => f.write_str("off"),
+            Self::Manual(crop) => crop.fmt(f),
+        }
+    }
+}
+
+/// A computed barcode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Barcode {
+    /// One colour per stripe.
+    pub colours: Vec<Srgb8>,
+    /// The crop that was applied, if any.
+    pub crop: Option<Crop>,
 }
 
 /// The FFmpeg executables to use.
@@ -98,29 +162,46 @@ pub fn fill_gaps(colours: Vec<Option<Srgb8>>) -> Option<Vec<Srgb8>> {
     )
 }
 
-/// Decodes `input` and returns one average colour per stripe.
+/// Decodes `input` and returns one average colour per stripe, after
+/// cropping according to `crop_mode`.
 ///
 /// `progress` is called after every decoded frame.
 ///
 /// # Errors
 ///
-/// [`Error::Video`] if probing or decoding fails, [`Error::NoFrames`] if the
-/// video has no frames.
+/// [`Error::Video`] if probing, crop detection or decoding fails,
+/// [`Error::CropOutsideFrame`] for a manual crop that does not fit, and
+/// [`Error::NoFrames`] if the video has no frames.
 pub fn average_stripes(
     tools: &Tools,
     input: &Path,
     stripes: u32,
+    crop_mode: CropMode,
     progress: &mut dyn FnMut(Progress),
-) -> Result<Vec<Srgb8>, Error> {
+) -> Result<Barcode, Error> {
     let info = probe(&tools.ffprobe, input)?;
     let expected = info.expected_frames();
     let plan = ChunkPlan::new(stripes, expected)?;
+    let crop = match crop_mode {
+        CropMode::Auto => detect_crop(&tools.ffmpeg, input, &info)?,
+        CropMode::Off => None,
+        CropMode::Manual(crop) if crop.fits(info.width, info.height) => Some(crop),
+        CropMode::Manual(crop) => {
+            return Err(Error::CropOutsideFrame {
+                crop,
+                width: info.width,
+                height: info.height,
+            });
+        }
+    };
     let request = FrameRequest {
         input: input.to_path_buf(),
         width: ANALYSIS_WIDTH,
         height: ANALYSIS_HEIGHT,
         frame_rate: info.frame_rate,
-        crop: None,
+        crop,
+        start_ms: None,
+        frame_limit: None,
     };
 
     let mut averager = StripeAverager::new(plan);
@@ -131,9 +212,10 @@ pub fn average_stripes(
             frames_expected: expected,
         });
     }
-    averager.finish().ok_or_else(|| Error::NoFrames {
+    let colours = averager.finish().ok_or_else(|| Error::NoFrames {
         input: input.to_path_buf(),
-    })
+    })?;
+    Ok(Barcode { colours, crop })
 }
 
 #[cfg(test)]
@@ -213,6 +295,43 @@ mod tests {
     }
 
     #[test]
+    fn crop_mode_text() {
+        assert_eq!("auto".parse::<CropMode>(), Ok(CropMode::Auto));
+        assert_eq!(" off ".parse::<CropMode>(), Ok(CropMode::Off));
+        let manual = CropMode::Manual(Crop {
+            width: 1920,
+            height: 800,
+            x: 0,
+            y: 140,
+        });
+        assert_eq!("1920:800:0:140".parse::<CropMode>(), Ok(manual));
+        for mode in [CropMode::Auto, CropMode::Off, manual] {
+            assert_eq!(mode.to_string().parse::<CropMode>(), Ok(mode));
+        }
+        assert_eq!(CropMode::default(), CropMode::Auto);
+        let err = "sometimes".parse::<CropMode>().unwrap_err();
+        assert!(err.starts_with("expected auto, off or W:H:X:Y"), "{err}");
+    }
+
+    #[test]
+    fn crop_outside_frame_message() {
+        let err = Error::CropOutsideFrame {
+            crop: Crop {
+                width: 1920,
+                height: 800,
+                x: 0,
+                y: 300,
+            },
+            width: 1920,
+            height: 1080,
+        };
+        assert_eq!(
+            err.to_string(),
+            "crop 1920:800:0:300 does not fit inside the 1920×1080 video"
+        );
+    }
+
+    #[test]
     fn fill_gaps_cases() {
         assert_eq!(fill_gaps(vec![]), None);
         assert_eq!(fill_gaps(vec![None, None]), None);
@@ -229,7 +348,14 @@ mod tests {
             ffmpeg: PathBuf::from("no-such-ffmpeg"),
             ffprobe: PathBuf::from("no-such-ffprobe"),
         };
-        let err = average_stripes(&tools, Path::new("clip.mkv"), 4, &mut |_| {}).unwrap_err();
+        let err = average_stripes(
+            &tools,
+            Path::new("clip.mkv"),
+            4,
+            CropMode::Auto,
+            &mut |_| {},
+        )
+        .unwrap_err();
         assert!(
             matches!(err, Error::Video(video::Error::Run { .. })),
             "{err:?}"

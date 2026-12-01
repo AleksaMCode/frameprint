@@ -45,6 +45,11 @@ pub struct FrameRequest {
     pub frame_rate: Rational,
     /// Part of the source frame to keep before scaling, if any.
     pub crop: Option<Crop>,
+    /// Where to start decoding, in milliseconds from the beginning. Seeking
+    /// happens before decoding (`-ss` before `-i`), so it is fast.
+    pub start_ms: Option<u64>,
+    /// Stop after this many frames.
+    pub frame_limit: Option<u32>,
 }
 
 impl FrameRequest {
@@ -97,14 +102,23 @@ impl FrameRequest {
     /// the input path cannot be made absolute.
     pub fn args(&self) -> Result<Vec<OsString>, Error> {
         self.frame_bytes()?;
-        let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error", "-i"]
+        let mut args: Vec<OsString> = ["-nostdin", "-hide_banner", "-loglevel", "error"]
             .into_iter()
             .map(Into::into)
             .collect();
+        if let Some(start_ms) = self.start_ms {
+            args.push("-ss".into());
+            args.push(format!("{}.{:03}", start_ms / 1000, start_ms % 1000).into());
+        }
+        args.push("-i".into());
         args.push(input_arg(&self.input)?);
+        args.push("-map".into());
+        args.push("0:V:0".into());
+        if let Some(limit) = self.frame_limit {
+            args.push("-frames:v".into());
+            args.push(limit.to_string().into());
+        }
         for arg in [
-            "-map".to_owned(),
-            "0:V:0".to_owned(),
             "-sws_flags".to_owned(),
             "area+accurate_rnd+bitexact".to_owned(),
             "-vf".to_owned(),
@@ -201,6 +215,8 @@ impl<R: Read> FrameReader<R> {
             height,
             frame_rate: Rational { num: 1, den: 1 },
             crop: None,
+            start_ms: None,
+            frame_limit: None,
         };
         Ok(Self {
             frame_bytes: probe.frame_bytes()?,
@@ -427,6 +443,8 @@ mod tests {
                 den: 1001,
             },
             crop: None,
+            start_ms: None,
+            frame_limit: None,
         }
     }
 
@@ -503,6 +521,35 @@ mod tests {
                 "pipe:1",
             ]
         );
+    }
+
+    #[test]
+    fn args_seek_before_the_input_and_limit_frames_after_it() {
+        let r = FrameRequest {
+            start_ms: Some(83_045),
+            frame_limit: Some(3),
+            ..request()
+        };
+        let args = texts(&r.args().unwrap());
+        assert_eq!(
+            args[..7],
+            [
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-ss",
+                "83.045",
+                "-i"
+            ]
+        );
+        assert!(args[7].starts_with("file:"));
+        assert_eq!(args[8..12], ["-map", "0:V:0", "-frames:v", "3"]);
+        let zero = FrameRequest {
+            start_ms: Some(5),
+            ..request()
+        };
+        assert!(texts(&zero.args().unwrap()).contains(&"0.005".to_owned()));
     }
 
     #[test]

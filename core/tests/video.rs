@@ -20,7 +20,8 @@ use std::process::Command;
 use frameprint_core::colour::{LinearMean, Srgb8};
 use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
 use frameprint_core::video::{
-    ChunkPlan, Crop, Error, Frame, FrameRequest, Rational, VideoInfo, probe, read_frames,
+    ChunkPlan, Crop, Error, Frame, FrameRequest, Rational, VideoInfo, detect_crop, probe,
+    read_frames,
 };
 use tempfile::TempDir;
 
@@ -117,6 +118,8 @@ fn request(input: &Path, info: &VideoInfo, width: u32, height: u32) -> FrameRequ
         height,
         frame_rate: info.frame_rate,
         crop: None,
+        start_ms: None,
+        frame_limit: None,
     }
 }
 
@@ -369,6 +372,8 @@ fn a_file_that_is_not_a_video_is_reported() {
         height: 2,
         frame_rate: Rational { num: 24, den: 1 },
         crop: None,
+        start_ms: None,
+        frame_limit: None,
     };
     let results: Vec<_> = read_frames(&tools.ffmpeg, &request).unwrap().collect();
     assert_eq!(results.len(), 1);
@@ -432,4 +437,111 @@ fn decoding_twice_gives_identical_bytes() {
     let first = decode();
     assert_eq!(first.len(), 25 * 64 * 36 * 3);
     assert!(first == decode(), "two decodes of the same clip differ");
+}
+
+/// Runs crop detection on a clip made with `filter` (a lavfi source chain),
+/// encoded as 4:2:0 FFV1.
+fn detect(tools: &Tools, name: &str, filter: &str) -> Option<Crop> {
+    let clip = tools.make_clip(
+        name,
+        &[
+            "-f", "lavfi", "-i", filter, "-c:v", "ffv1", "-pix_fmt", "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    detect_crop(&tools.ffmpeg, &clip, &info).unwrap()
+}
+
+#[test]
+fn detects_a_letterbox() {
+    let Some(tools) = tools() else { return };
+    // A 320x136 picture (about 2.35:1) with 22-pixel bars in a 16:9 frame.
+    let found = detect(
+        &tools,
+        "letterbox-detect.mkv",
+        "testsrc2=s=320x136:r=24:d=4,pad=320:180:0:22:black",
+    );
+    assert_eq!(
+        found,
+        Some(Crop {
+            width: 320,
+            height: 136,
+            x: 0,
+            y: 22
+        })
+    );
+}
+
+#[test]
+fn detects_a_pillarbox() {
+    let Some(tools) = tools() else { return };
+    // 4:3 picture in a 16:9 frame.
+    let found = detect(
+        &tools,
+        "pillarbox-detect.mkv",
+        "testsrc2=s=240x180:r=24:d=4,pad=320:180:40:0:black",
+    );
+    assert_eq!(
+        found,
+        Some(Crop {
+            width: 240,
+            height: 180,
+            x: 40,
+            y: 0
+        })
+    );
+}
+
+#[test]
+fn a_full_frame_picture_needs_no_crop() {
+    let Some(tools) = tools() else { return };
+    assert_eq!(
+        detect(&tools, "full-detect.mkv", "testsrc2=s=320x180:r=24:d=4"),
+        None
+    );
+}
+
+#[test]
+fn an_all_black_video_needs_no_crop() {
+    let Some(tools) = tools() else { return };
+    assert_eq!(
+        detect(&tools, "black-detect.mkv", "color=black:s=320x180:r=24:d=4"),
+        None
+    );
+}
+
+#[test]
+fn dark_scenes_do_not_shrink_the_crop() {
+    let Some(tools) = tools() else { return };
+    // 4 s of black, then 4 s of letterboxed picture: the black samples find
+    // nothing, the picture samples find the real box.
+    let clip = tools.make_clip(
+        "dark-then-letterbox.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=320x180:r=24:d=4,format=yuv420p",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x136:r=24:d=4,pad=320:180:0:22:black,format=yuv420p",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert_eq!(
+        detect_crop(&tools.ffmpeg, &clip, &info).unwrap(),
+        Some(Crop {
+            width: 320,
+            height: 136,
+            x: 0,
+            y: 22
+        })
+    );
 }

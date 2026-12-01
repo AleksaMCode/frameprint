@@ -8,7 +8,7 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use frameprint_core::barcode::{self, Tools};
+use frameprint_core::barcode::{self, CropMode, Tools};
 use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::render;
 use frameprint_core::video::Progress;
@@ -46,6 +46,11 @@ struct Args {
         help = "ffprobe to use [default: $FRAMEPRINT_FFPROBE, next to this program, or PATH]"
     )]
     ffprobe: Option<PathBuf>,
+
+    /// Black bars: detect and crop them (auto), keep the whole frame (off), or
+    /// crop to WIDTH:HEIGHT:X:Y in source pixels.
+    #[arg(long, default_value_t = CropMode::Auto, value_name = "auto|off|W:H:X:Y")]
+    crop: CropMode,
 
     /// Don't print progress. Errors and the final summary are still printed.
     #[arg(short, long)]
@@ -107,24 +112,33 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     };
 
     let mut shown = 0;
-    let colours = barcode::average_stripes(&tools, &args.input, args.width, &mut |progress| {
-        let step = tenths(progress);
-        if step > shown && !args.quiet {
-            shown = step;
-            // Progress is informational; a closed stderr must not stop the work.
-            let _ = writeln!(log, "{}%", step * 10);
-        }
-    })
+    let barcode = barcode::average_stripes(
+        &tools,
+        &args.input,
+        args.width,
+        args.crop,
+        &mut |progress| {
+            let step = tenths(progress);
+            if step > shown && !args.quiet {
+                shown = step;
+                // Progress is informational; a closed stderr must not stop the work.
+                let _ = writeln!(log, "{}%", step * 10);
+            }
+        },
+    )
     .with_context(|| format!("could not read {}", args.input.display()))?;
 
-    let image = render::strip(&colours, args.width, args.height)?;
+    let image = render::strip(&barcode.colours, args.width, args.height)?;
     image.save_png(&args.output)?;
+    let crop = barcode
+        .crop
+        .map_or_else(|| "no crop".to_owned(), |crop| format!("crop {crop}"));
     Ok(format!(
-        "Wrote {} ({}x{}, {} stripes)",
+        "Wrote {} ({}x{}, {} stripes, {crop})",
         args.output.display(),
         args.width,
         args.height,
-        colours.len()
+        barcode.colours.len()
     ))
 }
 
@@ -153,6 +167,22 @@ mod tests {
         assert_eq!((args.width, args.height), (1920, 1080));
         assert_eq!((args.ffmpeg, args.ffprobe), (None, None));
         assert!(!args.quiet);
+        assert_eq!(args.crop, CropMode::Auto);
+    }
+
+    #[test]
+    fn crop_option() {
+        let crop = |value: &str| parse(&["film.mkv", "-o", "out.png", "--crop", value]);
+        assert_eq!(crop("off").unwrap().crop, CropMode::Off);
+        assert_eq!(crop("auto").unwrap().crop, CropMode::Auto);
+        assert_eq!(
+            crop("1920:800:0:140").unwrap().crop,
+            "1920:800:0:140".parse().unwrap()
+        );
+        for bad in ["sometimes", "1920:800", "0:800:0:0"] {
+            let err = crop(bad).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{bad}");
+        }
     }
 
     #[test]
@@ -289,6 +319,7 @@ mod tests {
             height: 2,
             ffmpeg: Some(dir.path().join("no-ffmpeg")),
             ffprobe: Some(dir.path().join("no-ffprobe")),
+            crop: CropMode::Auto,
             quiet: false,
         };
         let mut log = Vec::new();
