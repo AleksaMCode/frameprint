@@ -12,6 +12,7 @@
 
 pub mod colour;
 pub mod ffmpeg;
+pub mod video;
 
 /// Version of the frameprint core library, as set in `Cargo.toml`.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

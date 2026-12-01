@@ -1,0 +1,359 @@
+//! Probes and decodes small clips generated with the FFmpeg sidecars from
+//! `cargo xtask fetch-ffmpeg`.
+//!
+//! When the sidecars are not installed the tests are skipped, unless
+//! `FRAMEPRINT_REQUIRE_FFMPEG=1` is set (as in CI), in which case they fail.
+//!
+//! Colour sources are forced to `gbrp` (planar RGB) so the clips are exact:
+//! otherwise filters such as `concat` may pick a YUV format and shift colours.
+
+#![expect(
+    clippy::unwrap_used,
+    clippy::default_numeric_fallback,
+    reason = "test setup helpers: a failed setup must fail the test"
+)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use frameprint_core::colour::{LinearMean, Srgb8};
+use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
+use frameprint_core::video::{
+    ChunkPlan, Crop, Error, Frame, FrameRequest, Rational, VideoInfo, probe, read_frames,
+};
+use tempfile::TempDir;
+
+const RED: Srgb8 = Srgb8::new(255, 0, 0);
+const BLUE: Srgb8 = Srgb8::new(0, 0, 255);
+const BLACK: Srgb8 = Srgb8::new(0, 0, 0);
+
+struct Tools {
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    dir: TempDir,
+}
+
+/// The installed sidecars and a temporary folder for clips, or `None` (test
+/// skipped) when FFmpeg is not installed.
+fn tools() -> Option<Tools> {
+    let binaries = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("app")
+        .join("src-tauri")
+        .join("binaries");
+    let ffmpeg = binaries.join(Tool::Ffmpeg.sidecar_file_name(TARGET_TRIPLE));
+    let ffprobe = binaries.join(Tool::Ffprobe.sidecar_file_name(TARGET_TRIPLE));
+    if ffmpeg.is_file() && ffprobe.is_file() {
+        return Some(Tools {
+            ffmpeg,
+            ffprobe,
+            dir: TempDir::new().unwrap(),
+        });
+    }
+    assert!(
+        std::env::var_os("FRAMEPRINT_REQUIRE_FFMPEG").is_none_or(|v| v != "1"),
+        "FFmpeg sidecars are missing; run `cargo xtask fetch-ffmpeg`"
+    );
+    eprintln!("skipped: FFmpeg sidecars are not installed");
+    None
+}
+
+impl Tools {
+    /// Runs ffmpeg with `args` to write `name` in the temporary folder.
+    fn make_clip(&self, name: &str, args: &[&str]) -> PathBuf {
+        let path = self.dir.path().join(name);
+        let mut output = OsString::from("file:");
+        output.push(&path);
+        let result = Command::new(&self.ffmpeg)
+            .args(["-v", "error", "-y"])
+            .args(args)
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "making {name} failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        path
+    }
+
+    /// 1 s of red then 1 s of blue, 160×90 at 24 fps, lossless RGB.
+    fn red_then_blue(&self, name: &str) -> PathBuf {
+        self.make_clip(
+            name,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=red:s=160x90:r=24:d=1,format=gbrp",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=blue:s=160x90:r=24:d=1,format=gbrp",
+                "-filter_complex",
+                "[0][1]concat=n=2:v=1",
+                "-c:v",
+                "ffv1",
+                "-pix_fmt",
+                "gbrp",
+            ],
+        )
+    }
+
+    fn frames(&self, request: &FrameRequest) -> Vec<Frame> {
+        read_frames(&self.ffmpeg, request)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+}
+
+fn request(input: &Path, info: &VideoInfo, width: u32, height: u32) -> FrameRequest {
+    FrameRequest {
+        input: input.to_path_buf(),
+        width,
+        height,
+        frame_rate: info.frame_rate,
+        crop: None,
+    }
+}
+
+fn assert_all(frame: &Frame, colour: Srgb8) {
+    for pixel in frame.pixels() {
+        assert_eq!(pixel, colour, "frame {}", frame.index());
+    }
+}
+
+#[test]
+fn probes_and_reads_a_lossless_clip_frame_by_frame() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.red_then_blue("red-blue.mkv");
+
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert_eq!((info.width, info.height), (160, 90));
+    assert_eq!(info.frame_rate, Rational { num: 24, den: 1 });
+    assert!((info.duration - 2.0).abs() < 1e-9, "{}", info.duration);
+    assert_eq!(info.expected_frames(), 48);
+
+    let frames = tools.frames(&request(&clip, &info, 16, 9));
+    assert_eq!(frames.len(), 48);
+    for (index, frame) in (0_u64..).zip(&frames) {
+        assert_eq!(frame.index(), index);
+        assert_eq!((frame.width(), frame.height()), (16, 9));
+        assert_eq!(frame.as_bytes().len(), 16 * 9 * 3);
+    }
+    assert_all(&frames[0], RED);
+    assert_all(&frames[23], RED);
+    assert_all(&frames[24], BLUE);
+    assert_all(&frames[47], BLUE);
+}
+
+#[test]
+fn chunking_by_time_gives_one_colour_per_half() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.red_then_blue("halves.mkv");
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let plan = ChunkPlan::new(2, info.expected_frames()).unwrap();
+
+    let mut means = [LinearMean::new(), LinearMean::new()];
+    for frame in read_frames(&tools.ffmpeg, &request(&clip, &info, 8, 4)).unwrap() {
+        let frame = frame.unwrap();
+        let stripe = usize::try_from(plan.stripe_of(frame.index())).unwrap();
+        for pixel in frame.pixels() {
+            means[stripe].add_srgb8(pixel);
+        }
+    }
+    assert_eq!(means[0].mean().unwrap().to_srgb8(), RED);
+    assert_eq!(means[1].mean().unwrap().to_srgb8(), BLUE);
+    assert_eq!(means[0].count(), 24 * 8 * 4);
+}
+
+#[test]
+fn crop_removes_letterbox_bars() {
+    let Some(tools) = tools() else { return };
+    // A 160×60 red picture with 15-pixel black bars above and below.
+    let clip = tools.make_clip(
+        "letterbox.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x60:r=24:d=0.5,format=gbrp,pad=160:90:0:15:black",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert_eq!((info.width, info.height), (160, 90));
+
+    // Unscaled: the first and last rows are bars.
+    let full = tools.frames(&request(&clip, &info, 160, 90));
+    let first = &full[0];
+    assert!(first.row(0).unwrap().all(|p| p == BLACK));
+    assert!(first.row(14).unwrap().all(|p| p == BLACK));
+    assert!(first.row(15).unwrap().all(|p| p == RED));
+    assert!(first.row(89).unwrap().all(|p| p == BLACK));
+
+    let cropped = FrameRequest {
+        crop: Some(Crop {
+            width: 160,
+            height: 60,
+            x: 0,
+            y: 15,
+        }),
+        ..request(&clip, &info, 16, 6)
+    };
+    for frame in tools.frames(&cropped) {
+        assert_all(&frame, RED);
+    }
+}
+
+#[test]
+fn reads_a_lossy_mp4_at_ntsc_frame_rate() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "green.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=green:s=160x90:r=30000/1001:d=1",
+            "-c:v",
+            "mpeg4",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert_eq!(
+        info.frame_rate,
+        Rational {
+            num: 30000,
+            den: 1001
+        }
+    );
+    assert_eq!(info.frame_count, Some(30));
+    assert_eq!(info.expected_frames(), 30);
+
+    let frames = tools.frames(&request(&clip, &info, 8, 4));
+    assert_eq!(frames.len(), 30);
+    // FFmpeg's "green" is #008000; lossy YUV coding moves it a little.
+    for pixel in frames[15].pixels() {
+        assert!(pixel.r <= 3 && pixel.b <= 3, "{pixel}");
+        assert!((125..=131).contains(&pixel.g), "{pixel}");
+    }
+}
+
+#[test]
+fn constant_output_rate_drops_frames_evenly() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.red_then_blue("rate.mkv");
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let half_rate = FrameRequest {
+        frame_rate: Rational { num: 12, den: 1 },
+        ..request(&clip, &info, 4, 2)
+    };
+    let frames = tools.frames(&half_rate);
+    assert_eq!(frames.len(), 24);
+    assert_all(&frames[11], RED);
+    assert_all(&frames[12], BLUE);
+}
+
+#[test]
+fn file_names_that_look_like_options_or_urls_are_read_as_files() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.red_then_blue("-odd name ü.mkv");
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert_eq!(info.expected_frames(), 48);
+    assert_eq!(tools.frames(&request(&clip, &info, 2, 2)).len(), 48);
+}
+
+#[test]
+fn a_file_that_is_not_a_video_is_reported() {
+    let Some(tools) = tools() else { return };
+    let text = tools.dir.path().join("notes.txt");
+    std::fs::write(&text, "not a video").unwrap();
+
+    let err = probe(&tools.ffprobe, &text).unwrap_err();
+    match &err {
+        Error::Failed { tool, message, .. } => {
+            assert_eq!(*tool, Tool::Ffprobe);
+            assert_ne!(message, "");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+
+    let request = FrameRequest {
+        input: text,
+        width: 4,
+        height: 2,
+        frame_rate: Rational { num: 24, den: 1 },
+        crop: None,
+    };
+    let results: Vec<_> = read_frames(&tools.ffmpeg, &request).unwrap().collect();
+    assert_eq!(results.len(), 1);
+    match &results[0] {
+        Err(Error::Failed { tool, message, .. }) => {
+            assert_eq!(*tool, Tool::Ffmpeg);
+            assert_ne!(message, "");
+        }
+        other => panic!("unexpected {other:?}"),
+    }
+}
+
+#[test]
+fn a_missing_file_is_reported() {
+    let Some(tools) = tools() else { return };
+    let missing = tools.dir.path().join("missing.mkv");
+    assert!(matches!(
+        probe(&tools.ffprobe, &missing),
+        Err(Error::Failed { .. })
+    ));
+}
+
+#[test]
+fn stopping_early_ends_ffmpeg() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.red_then_blue("stop.mkv");
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    // Unscaled frames fill the pipe quickly; dropping the reader after a few
+    // must stop ffmpeg instead of hanging.
+    let mut frames = read_frames(&tools.ffmpeg, &request(&clip, &info, 160, 90)).unwrap();
+    for _ in 0..3 {
+        frames.next().unwrap().unwrap();
+    }
+    drop(frames);
+}
+
+#[test]
+fn decoding_twice_gives_identical_bytes() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "noise.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=1",
+            "-c:v",
+            "mpeg4",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let decode = || -> Vec<u8> {
+        tools
+            .frames(&request(&clip, &info, 64, 36))
+            .iter()
+            .flat_map(|frame| frame.as_bytes().to_vec())
+            .collect()
+    };
+    let first = decode();
+    assert_eq!(first.len(), 25 * 64 * 36 * 3);
+    assert!(first == decode(), "two decodes of the same clip differ");
+}
