@@ -5,16 +5,19 @@
 //!   scale to a small size, constant frame rate, raw RGB on stdout.
 //!   [`read_frames`] runs it and yields [`Frame`]s one by one.
 //! - [`ChunkPlan`] maps frame numbers to barcode stripes.
+//! - [`detect_crop`] finds black bars to crop away.
 //!
 //! Input files are always passed to FFmpeg as `file:<absolute path>`. FFmpeg
 //! treats its input as a URL, so a file name such as `concat:a|b` or one
 //! starting with `-` would otherwise be read as a protocol or an option.
 
 mod chunks;
+mod crop;
 mod frames;
 mod probe;
 
 pub use chunks::{ChunkPlan, Progress};
+pub use crop::{content_box, detect_crop, sample_times_ms, sanitise};
 pub use frames::{Crop, FfmpegFrames, Frame, FrameReader, FrameRequest, read_frames};
 pub use probe::{Rational, VideoInfo, parse_probe_output, probe};
 

@@ -195,6 +195,19 @@ impl Tools {
     /// Runs frameprint-cli on `input` (plus `extra` arguments) and returns
     /// its output and the PNG.
     fn barcode(&self, input: &Path, width: u32, height: u32, extra: &[&str]) -> (Output, Vec<u8>) {
+        let output = self.run_on(input, width, height, extra);
+        assert!(
+            output.status.success(),
+            "frameprint-cli failed: {}",
+            stderr(&output)
+        );
+        let bytes = std::fs::read(self.dir.path().join("barcode.png")).unwrap();
+        (output, bytes)
+    }
+
+    /// Runs frameprint-cli on `input` (plus `extra` arguments), writing
+    /// `barcode.png` in the temporary folder, whatever the outcome.
+    fn run_on(&self, input: &Path, width: u32, height: u32, extra: &[&str]) -> Output {
         let png = self.dir.path().join("barcode.png");
         let (width, height) = (width.to_string(), height.to_string());
         let mut args: Vec<&OsStr> = vec![
@@ -211,14 +224,7 @@ impl Tools {
             self.ffprobe.as_os_str(),
         ];
         args.extend(extra.iter().map(OsStr::new));
-        let output = run(&args);
-        assert!(
-            output.status.success(),
-            "frameprint-cli failed: {}",
-            stderr(&output)
-        );
-        let bytes = std::fs::read(&png).unwrap();
-        (output, bytes)
+        run(&args)
     }
 }
 
@@ -356,4 +362,79 @@ fn quiet_hides_progress_but_keeps_the_summary() {
         let (_, _, pixels) = decode(&png);
         assert_eq!(pixels, [Srgb8::new(255, 0, 0); 4]);
     }
+}
+
+/// 1 s of a 160x60 red picture with 15-pixel black bars above and below, in
+/// lossless RGB so colours are exact.
+fn letterboxed_red(tools: &Tools) -> PathBuf {
+    tools.make_clip(
+        "letterboxed-red.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x60:r=24:d=1,format=gbrp,pad=160:90:0:15:black",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    )
+}
+
+#[test]
+fn black_bars_are_cropped_automatically() {
+    let Some(tools) = tools() else { return };
+    let clip = letterboxed_red(&tools);
+    let (output, png) = tools.barcode(&clip, 4, 1, &[]);
+    assert_eq!(decode(&png).2, [Srgb8::new(255, 0, 0); 4]);
+    let out = stdout(&output);
+    assert!(out.contains("4 stripes, crop 160:60:0:15)"), "{out}");
+}
+
+#[test]
+fn crop_off_keeps_the_bars_and_darkens_the_colour() {
+    let Some(tools) = tools() else { return };
+    let clip = letterboxed_red(&tools);
+    let (output, png) = tools.barcode(&clip, 4, 1, &["--crop", "off"]);
+    // 60 of 90 rows are red: linear 2/3 encodes to about 213, not 255.
+    let pixels = decode(&png).2;
+    assert!(
+        pixels
+            .iter()
+            .all(|p| (205..=220).contains(&p.r) && p.g == 0 && p.b == 0),
+        "{pixels:?}"
+    );
+    assert!(
+        stdout(&output).contains(", no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn manual_crop_is_used_as_given() {
+    let Some(tools) = tools() else { return };
+    let clip = letterboxed_red(&tools);
+    let (output, png) = tools.barcode(&clip, 4, 1, &["--crop", "80:30:40:30"]);
+    assert_eq!(decode(&png).2, [Srgb8::new(255, 0, 0); 4]);
+    assert!(
+        stdout(&output).contains("crop 80:30:40:30)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn manual_crop_outside_the_frame_is_an_error() {
+    let Some(tools) = tools() else { return };
+    let clip = letterboxed_red(&tools);
+    let output = tools.run_on(&clip, 4, 1, &["--crop", "160:60:0:40"]);
+    assert_eq!(output.status.code(), Some(1_i32));
+    let err = stderr(&output);
+    assert!(
+        err.contains("crop 160:60:0:40 does not fit inside the 160×90 video"),
+        "{err}"
+    );
+    assert!(!tools.dir.path().join("barcode.png").exists());
 }
