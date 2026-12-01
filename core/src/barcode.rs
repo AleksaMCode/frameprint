@@ -1,9 +1,10 @@
 //! Turning a video into one colour per stripe.
 //!
-//! Every frame is decoded at a small analysis size, every pixel of every frame
-//! is added to its stripe's linear-light mean, and each mean becomes that
-//! stripe's colour. Frames are added in decoding order, so the result is the
-//! same on every run and every machine.
+//! Every frame is decoded at a small analysis size and handed to its stripe.
+//! [`Method::Average`] adds every pixel to the stripe's linear-light mean;
+//! [`Method::Dominant`] samples pixels and picks the stripe's dominant colour
+//! (see [`crate::dominant`]). Frames are handled in decoding order, so the
+//! result is the same on every run and every machine.
 //!
 //! Black bars are cropped away first (see [`CropMode`]), so they do not darken
 //! every stripe.
@@ -12,7 +13,10 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
-use crate::colour::{LinearMean, LinearRgb, Srgb8};
+use rayon::prelude::*;
+
+use crate::colour::{LinearMean, LinearRgb, Oklab, Srgb8};
+use crate::dominant::{self, Cluster, Sampler};
 use crate::video::{
     self, ChunkPlan, Crop, Frame, FrameRequest, Progress, detect_crop, probe, read_frames,
 };
@@ -35,6 +39,9 @@ pub enum Error {
         /// The input file.
         input: PathBuf,
     },
+    /// The dominant-colour settings are out of range.
+    #[error("invalid dominant-colour settings: {0}")]
+    InvalidSettings(String),
     /// A manual crop does not fit inside the video frame.
     #[error("crop {crop} does not fit inside the {width}×{height} video")]
     CropOutsideFrame {
@@ -81,6 +88,63 @@ impl fmt::Display for CropMode {
             Self::Auto => f.write_str("auto"),
             Self::Off => f.write_str("off"),
             Self::Manual(crop) => crop.fmt(f),
+        }
+    }
+}
+
+/// How each stripe's colour is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Method {
+    /// The mean of all its pixels, in linear light (the default).
+    #[default]
+    Average,
+    /// The dominant colour, found by clustering sampled pixels.
+    Dominant,
+}
+
+impl FromStr for Method {
+    type Err = String;
+
+    /// Parses `average` or `dominant`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.trim() {
+            "average" => Ok(Self::Average),
+            "dominant" => Ok(Self::Dominant),
+            other => Err(format!("expected average or dominant, got {other:?}")),
+        }
+    }
+}
+
+impl fmt::Display for Method {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Average => "average",
+            Self::Dominant => "dominant",
+        })
+    }
+}
+
+/// What to compute.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// Number of stripes.
+    pub stripes: u32,
+    /// How to treat black bars.
+    pub crop: CropMode,
+    /// How each stripe's colour is chosen.
+    pub method: Method,
+    /// Settings for [`Method::Dominant`].
+    pub dominant: dominant::Settings,
+}
+
+impl Options {
+    /// `stripes` stripes with every other setting at its default.
+    pub fn new(stripes: u32) -> Self {
+        Self {
+            stripes,
+            crop: CropMode::default(),
+            method: Method::default(),
+            dominant: dominant::Settings::default(),
         }
     }
 }
@@ -144,6 +208,127 @@ impl StripeAverager {
     }
 }
 
+/// Picks each stripe's dominant colour.
+///
+/// Frames arrive in order and stripes cover consecutive frames, so a stripe's
+/// samples are complete as soon as a frame for a later stripe arrives.
+/// Finished stripes are clustered in batches of [`CLUSTER_BATCH`] on rayon's
+/// thread pool; each stripe has its own seeded generator and results are
+/// stored by stripe number, so the number of threads never changes the
+/// result. At most one batch of samples is held at a time.
+///
+/// Choosing each stripe's colour from its clusters happens at the end, in
+/// stripe order, because the steadiness rule looks at the previous stripe.
+#[derive(Debug)]
+pub struct DominantCollector {
+    plan: ChunkPlan,
+    settings: dominant::Settings,
+    current: Option<(u32, Sampler)>,
+    pending: Vec<(u32, Sampler)>,
+    clusters: Vec<Option<Vec<Cluster>>>,
+}
+
+/// Finished stripes clustered together in parallel.
+pub const CLUSTER_BATCH: usize = 64;
+
+impl DominantCollector {
+    /// A collector for `plan`'s stripes.
+    pub fn new(plan: ChunkPlan, settings: dominant::Settings) -> Self {
+        let stripes = usize::try_from(plan.stripes()).unwrap_or(usize::MAX);
+        Self {
+            plan,
+            settings,
+            current: None,
+            pending: Vec::new(),
+            clusters: vec![None; stripes],
+        }
+    }
+
+    /// Samples `frame`'s pixels for the stripe its index belongs to.
+    pub fn add_frame(&mut self, frame: &Frame) {
+        let stripe = self.plan.stripe_of(frame.index());
+        if self
+            .current
+            .as_ref()
+            .is_none_or(|(current, _)| *current != stripe)
+        {
+            if let Some(finished) = self.current.take() {
+                self.pending.push(finished);
+                if self.pending.len() >= CLUSTER_BATCH {
+                    self.cluster_pending();
+                }
+            }
+            self.current = Some((stripe, Sampler::new(stripe)));
+        }
+        if let Some((_, sampler)) = self.current.as_mut() {
+            let pixels: Vec<Srgb8> = frame.pixels().collect();
+            sampler.add_pixels(&pixels);
+        }
+    }
+
+    /// Clusters every finished stripe waiting in `pending`, in parallel.
+    fn cluster_pending(&mut self) {
+        let k = self.settings.k;
+        let done: Vec<(u32, Vec<Cluster>)> = std::mem::take(&mut self.pending)
+            .into_par_iter()
+            .map(|(stripe, sampler)| (stripe, sampler.clusters(k)))
+            .collect();
+        for (stripe, clusters) in done {
+            let slot = usize::try_from(stripe).unwrap_or(usize::MAX);
+            if let Some(entry) = self.clusters.get_mut(slot) {
+                *entry = Some(clusters);
+            }
+        }
+    }
+
+    /// One colour per stripe. Each is chosen in stripe order with
+    /// [`dominant::choose`], following the previous stripe's colour when two
+    /// clusters are nearly tied. Gaps are filled as in
+    /// [`StripeAverager::finish`]. `None` if no stripe received anything.
+    pub fn finish(mut self) -> Option<Vec<Srgb8>> {
+        if let Some(finished) = self.current.take() {
+            self.pending.push(finished);
+        }
+        self.cluster_pending();
+        let vibrance = self.settings.vibrance;
+        let mut previous: Option<Oklab> = None;
+        let colours = self
+            .clusters
+            .iter()
+            .map(|clusters| {
+                let chosen = dominant::choose(clusters.as_deref()?, vibrance, previous)?;
+                previous = Some(chosen.centre);
+                Some(chosen.centre.to_srgb8())
+            })
+            .collect();
+        fill_gaps(colours)
+    }
+}
+
+/// The per-stripe state of either method.
+enum Collector {
+    Average(StripeAverager),
+    // Boxed: the collector holds a random-number generator, which makes it
+    // much larger than the averager.
+    Dominant(Box<DominantCollector>),
+}
+
+impl Collector {
+    fn add_frame(&mut self, frame: &Frame) {
+        match self {
+            Self::Average(averager) => averager.add_frame(frame),
+            Self::Dominant(collector) => collector.add_frame(frame),
+        }
+    }
+
+    fn finish(self) -> Option<Vec<Srgb8>> {
+        match self {
+            Self::Average(averager) => averager.finish(),
+            Self::Dominant(collector) => collector.finish(),
+        }
+    }
+}
+
 /// Replaces each `None` with the nearest earlier colour, or for leading
 /// `None`s the first colour. `None` if there is no colour at all.
 pub fn fill_gaps(colours: Vec<Option<Srgb8>>) -> Option<Vec<Srgb8>> {
@@ -162,27 +347,33 @@ pub fn fill_gaps(colours: Vec<Option<Srgb8>>) -> Option<Vec<Srgb8>> {
     )
 }
 
-/// Decodes `input` and returns one average colour per stripe, after
-/// cropping according to `crop_mode`.
+/// Decodes `input` and returns one colour per stripe, as set by `options`.
 ///
 /// `progress` is called after every decoded frame.
 ///
 /// # Errors
 ///
-/// [`Error::Video`] if probing, crop detection or decoding fails,
-/// [`Error::CropOutsideFrame`] for a manual crop that does not fit, and
-/// [`Error::NoFrames`] if the video has no frames.
-pub fn average_stripes(
+/// [`Error::InvalidSettings`] for out-of-range dominant-colour settings
+/// (checked before anything is decoded), [`Error::Video`] if probing, crop
+/// detection or decoding fails, [`Error::CropOutsideFrame`] for a manual
+/// crop that does not fit, and [`Error::NoFrames`] if the video has no
+/// frames.
+pub fn compute(
     tools: &Tools,
     input: &Path,
-    stripes: u32,
-    crop_mode: CropMode,
+    options: &Options,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Barcode, Error> {
+    if options.method == Method::Dominant {
+        options
+            .dominant
+            .validate()
+            .map_err(Error::InvalidSettings)?;
+    }
     let info = probe(&tools.ffprobe, input)?;
     let expected = info.expected_frames();
-    let plan = ChunkPlan::new(stripes, expected)?;
-    let crop = match crop_mode {
+    let plan = ChunkPlan::new(options.stripes, expected)?;
+    let crop = match options.crop {
         CropMode::Auto => detect_crop(&tools.ffmpeg, input, &info)?,
         CropMode::Off => None,
         CropMode::Manual(crop) if crop.fits(info.width, info.height) => Some(crop),
@@ -204,15 +395,20 @@ pub fn average_stripes(
         frame_limit: None,
     };
 
-    let mut averager = StripeAverager::new(plan);
+    let mut collector = match options.method {
+        Method::Average => Collector::Average(StripeAverager::new(plan)),
+        Method::Dominant => {
+            Collector::Dominant(Box::new(DominantCollector::new(plan, options.dominant)))
+        }
+    };
     for (done, frame) in (1_u64..).zip(read_frames(&tools.ffmpeg, &request)?) {
-        averager.add_frame(&frame?);
+        collector.add_frame(&frame?);
         progress(Progress {
             frames_done: done,
             frames_expected: expected,
         });
     }
-    let colours = averager.finish().ok_or_else(|| Error::NoFrames {
+    let colours = collector.finish().ok_or_else(|| Error::NoFrames {
         input: input.to_path_buf(),
     })?;
     Ok(Barcode { colours, crop })
@@ -294,6 +490,145 @@ mod tests {
         assert_eq!(average(3, 10, &[]), None);
     }
 
+    fn dominant(stripes: u32, expected: u64, colours: &[[Srgb8; 2]]) -> Option<Vec<Srgb8>> {
+        let plan = ChunkPlan::new(stripes, expected).unwrap();
+        let mut collector = DominantCollector::new(plan, dominant::Settings::default());
+        for frame in frames(colours) {
+            collector.add_frame(&frame);
+        }
+        collector.finish()
+    }
+
+    #[test]
+    fn dominant_picks_one_colour_per_stripe() {
+        let colours = [[RED; 2], [RED; 2], [BLUE; 2], [BLUE; 2]];
+        assert_eq!(dominant(2, 4, &colours), Some(vec![RED, BLUE]));
+    }
+
+    #[test]
+    fn dominant_does_not_blend_colours_like_average_does() {
+        // Half red, half blue in one stripe: the average is a purple that is
+        // not in the video; the dominant colour is one of the two.
+        let colours = [[RED, BLUE], [RED, BLUE]];
+        assert_eq!(average(1, 2, &colours), Some(vec![Srgb8::new(188, 0, 188)]));
+        let picked = dominant(1, 2, &colours).unwrap();
+        assert!(picked == vec![RED] || picked == vec![BLUE], "{picked:?}");
+    }
+
+    #[test]
+    fn dominant_fills_gaps_and_handles_no_frames() {
+        assert_eq!(
+            dominant(5, 2, &[[RED; 2], [BLUE; 2]]),
+            Some(vec![RED, RED, BLUE, BLUE, BLUE])
+        );
+        assert_eq!(dominant(3, 10, &[]), None);
+    }
+
+    /// One frame of `pixels` pixels per entry, `first` then `second` in the
+    /// given counts (25 pixels, so the sampler keeps every one).
+    fn two_colour_frames(counts: &[(usize, usize)], first: Srgb8, second: Srgb8) -> Vec<Frame> {
+        let mut bytes = Vec::new();
+        for &(a, b) in counts {
+            for _ in 0..a {
+                bytes.extend([first.r, first.g, first.b]);
+            }
+            for _ in 0..b {
+                bytes.extend([second.r, second.g, second.b]);
+            }
+        }
+        FrameReader::new(Cursor::new(bytes), 25, 1)
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn steadiness_stops_near_ties_from_flickering() {
+        // Two greys whose shares alternate 52/48 and 48/52 from stripe to
+        // stripe: without steadiness the winner would flip every stripe.
+        let (dark, light) = (Srgb8::new(100, 100, 100), Srgb8::new(160, 160, 160));
+        let counts: Vec<(usize, usize)> = (0..20_usize)
+            .map(|i| {
+                if i.is_multiple_of(2) {
+                    (13_usize, 12_usize)
+                } else {
+                    (12, 13)
+                }
+            })
+            .collect();
+        let frames = two_colour_frames(&counts, dark, light);
+
+        let plan = ChunkPlan::new(20, 20).unwrap();
+        let mut collector = DominantCollector::new(plan, dominant::Settings::default());
+        for frame in &frames {
+            collector.add_frame(frame);
+        }
+        assert_eq!(collector.finish(), Some(vec![dark; 20]));
+
+        // Each stripe on its own (no previous colour) does flip.
+        let alone: Vec<Srgb8> = frames
+            .iter()
+            .enumerate()
+            .map(|(stripe, frame)| {
+                let mut sampler = Sampler::new(u32::try_from(stripe).unwrap());
+                sampler.add_pixels(&frame.pixels().collect::<Vec<_>>());
+                sampler.dominant(dominant::Settings::default()).unwrap()
+            })
+            .collect();
+        assert_eq!(alone[0], dark);
+        assert_eq!(alone[1], light);
+    }
+
+    /// Many stripes of varied colour, clustered with `threads` threads.
+    fn dominant_with_threads(threads: usize) -> Vec<Srgb8> {
+        let colours: Vec<[Srgb8; 2]> = (0..400_u32)
+            .map(|i| {
+                let v = u8::try_from(i % 251).unwrap();
+                [
+                    Srgb8::new(v, v.wrapping_mul(3), 255 - v),
+                    Srgb8::new(255 - v, v / 2, v.wrapping_mul(7)),
+                ]
+            })
+            .collect();
+        let plan = ChunkPlan::new(200, 400).unwrap();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            let mut collector = DominantCollector::new(plan, dominant::Settings::default());
+            for frame in frames(&colours) {
+                collector.add_frame(&frame);
+            }
+            collector.finish().unwrap()
+        })
+    }
+
+    #[test]
+    fn thread_count_never_changes_the_result() {
+        // 200 stripes: several full batches of 64 plus a partial one.
+        let one = dominant_with_threads(1);
+        assert_eq!(one.len(), 200);
+        assert_eq!(dominant_with_threads(2), one);
+        assert_eq!(dominant_with_threads(8), one);
+    }
+
+    #[test]
+    fn method_text_and_options() {
+        assert_eq!("average".parse::<Method>(), Ok(Method::Average));
+        assert_eq!(" dominant ".parse::<Method>(), Ok(Method::Dominant));
+        for method in [Method::Average, Method::Dominant] {
+            assert_eq!(method.to_string().parse::<Method>(), Ok(method));
+        }
+        let err = "median".parse::<Method>().unwrap_err();
+        assert_eq!(err, r#"expected average or dominant, got "median""#);
+        let options = Options::new(1920);
+        assert_eq!(options.stripes, 1920);
+        assert_eq!(options.crop, CropMode::Auto);
+        assert_eq!(options.method, Method::Average);
+        assert_eq!(options.dominant, dominant::Settings::default());
+    }
+
     #[test]
     fn crop_mode_text() {
         assert_eq!("auto".parse::<CropMode>(), Ok(CropMode::Auto));
@@ -342,20 +677,99 @@ mod tests {
         assert_eq!(fill_gaps(vec![Some(BLUE)]), Some(vec![BLUE]));
     }
 
+    fn missing_tools() -> Tools {
+        Tools {
+            ffmpeg: PathBuf::from("no-such-ffmpeg"),
+            ffprobe: PathBuf::from("no-such-ffprobe"),
+        }
+    }
+
+    fn dominant_options(k: usize, vibrance: f64) -> Options {
+        Options {
+            method: Method::Dominant,
+            dominant: dominant::Settings { k, vibrance },
+            ..Options::new(4)
+        }
+    }
+
+    #[test]
+    fn invalid_dominant_settings_are_reported_before_decoding() {
+        // The tools do not exist, so reaching FFmpeg would give a Run error;
+        // InvalidSettings shows the check happens first.
+        for options in [
+            dominant_options(0, 1.0),
+            dominant_options(9, 1.0),
+            dominant_options(5, -1.0),
+        ] {
+            let err = compute(
+                &missing_tools(),
+                Path::new("clip.mkv"),
+                &options,
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(matches!(err, Error::InvalidSettings(_)), "{err:?}");
+        }
+        let err = compute(
+            &missing_tools(),
+            Path::new("clip.mkv"),
+            &dominant_options(0, 1.0),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid dominant-colour settings: k must be 3 to 8, not 0"
+        );
+    }
+
+    #[test]
+    fn valid_dominant_settings_reach_decoding() {
+        for k in [3, 8] {
+            let err = compute(
+                &missing_tools(),
+                Path::new("clip.mkv"),
+                &dominant_options(k, 0.0),
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, Error::Video(video::Error::Run { .. })),
+                "k = {k}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dominant_settings_are_ignored_by_the_average_method() {
+        let options = Options {
+            dominant: dominant::Settings {
+                k: 0,
+                vibrance: f64::NAN,
+            },
+            ..Options::new(4)
+        };
+        let err = compute(
+            &missing_tools(),
+            Path::new("clip.mkv"),
+            &options,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::Video(video::Error::Run { .. })),
+            "{err:?}"
+        );
+    }
+
     #[test]
     fn average_stripes_reports_missing_tools() {
         let tools = Tools {
             ffmpeg: PathBuf::from("no-such-ffmpeg"),
             ffprobe: PathBuf::from("no-such-ffprobe"),
         };
-        let err = average_stripes(
-            &tools,
-            Path::new("clip.mkv"),
-            4,
-            CropMode::Auto,
-            &mut |_| {},
-        )
-        .unwrap_err();
+        let err =
+            compute(&tools, Path::new("clip.mkv"), &Options::new(4), &mut |_| {}).unwrap_err();
         assert!(
             matches!(err, Error::Video(video::Error::Run { .. })),
             "{err:?}"

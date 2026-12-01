@@ -12,6 +12,7 @@
 
 pub mod barcode;
 pub mod colour;
+pub mod dominant;
 pub mod ffmpeg;
 pub mod render;
 pub mod video;

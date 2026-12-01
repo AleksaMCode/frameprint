@@ -26,8 +26,14 @@ use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
 use tempfile::TempDir;
 
 fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
+    run_with_env(args, &[])
+}
+
+/// Runs frameprint-cli with extra environment variables.
+fn run_with_env<S: AsRef<OsStr>>(args: &[S], env: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_frameprint-cli"))
         .args(args)
+        .envs(env.iter().copied())
         .output()
         .expect("failed to start frameprint-cli")
 }
@@ -208,6 +214,18 @@ impl Tools {
     /// Runs frameprint-cli on `input` (plus `extra` arguments), writing
     /// `barcode.png` in the temporary folder, whatever the outcome.
     fn run_on(&self, input: &Path, width: u32, height: u32, extra: &[&str]) -> Output {
+        self.run_on_with_env(input, width, height, extra, &[])
+    }
+
+    /// Like [`Tools::run_on`], with extra environment variables.
+    fn run_on_with_env(
+        &self,
+        input: &Path,
+        width: u32,
+        height: u32,
+        extra: &[&str],
+        env: &[(&str, &str)],
+    ) -> Output {
         let png = self.dir.path().join("barcode.png");
         let (width, height) = (width.to_string(), height.to_string());
         let mut args: Vec<&OsStr> = vec![
@@ -224,7 +242,7 @@ impl Tools {
             self.ffprobe.as_os_str(),
         ];
         args.extend(extra.iter().map(OsStr::new));
-        run(&args)
+        run_with_env(&args, env)
     }
 }
 
@@ -437,4 +455,106 @@ fn manual_crop_outside_the_frame_is_an_error() {
         "{err}"
     );
     assert!(!tools.dir.path().join("barcode.png").exists());
+}
+
+/// 2 s of a moving test pattern in 4:2:0 at 25 fps.
+fn test_pattern(tools: &Tools) -> PathBuf {
+    tools.make_clip(
+        "testsrc-dominant.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=2",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+}
+
+#[test]
+fn dominant_method_keeps_pure_colours_pure() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "red-blue-dominant.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1,format=gbrp",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    );
+    let (_, png) = tools.barcode(&clip, 8, 2, &["--method", "dominant"]);
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    let row = [red, red, red, red, blue, blue, blue, blue];
+    assert_eq!(decode(&png).2, [row, row].concat());
+}
+
+#[test]
+fn dominant_barcode_matches_golden_file_and_differs_from_average() {
+    let Some(tools) = tools() else { return };
+    let clip = test_pattern(&tools);
+    let (_, dominant) = tools.barcode(&clip, 50, 4, &["--method", "dominant"]);
+    let (_, average) = tools.barcode(&clip, 50, 4, &["--method", "average"]);
+    assert_ne!(decode(&dominant).2, decode(&average).2);
+    assert_golden("testsrc2-dominant-50x4.png", &dominant);
+}
+
+#[test]
+fn dominant_barcode_is_identical_on_every_run() {
+    let Some(tools) = tools() else { return };
+    let clip = test_pattern(&tools);
+    let (_, first) = tools.barcode(&clip, 50, 4, &["--method", "dominant"]);
+    let (_, second) = tools.barcode(&clip, 50, 4, &["--method", "dominant"]);
+    assert!(first == second, "two runs gave different PNGs");
+}
+
+#[test]
+fn dominant_barcode_is_identical_with_one_or_many_threads() {
+    let Some(tools) = tools() else { return };
+    let clip = test_pattern(&tools);
+    let png = |threads: &str| {
+        let output = tools.run_on_with_env(
+            &clip,
+            50,
+            4,
+            &["--method", "dominant"],
+            &[("RAYON_NUM_THREADS", threads)],
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        std::fs::read(tools.dir.path().join("barcode.png")).unwrap()
+    };
+    let one = png("1");
+    assert!(one == png("8"), "1 and 8 threads gave different PNGs");
+}
+
+#[test]
+fn k_and_vibrance_change_the_dominant_colours() {
+    let Some(tools) = tools() else { return };
+    let clip = test_pattern(&tools);
+    let (_, default) = tools.barcode(&clip, 50, 4, &["--method", "dominant"]);
+    let (_, largest) = tools.barcode(&clip, 50, 4, &["--method", "dominant", "--vibrance", "0"]);
+    let (_, three) = tools.barcode(&clip, 50, 4, &["--method", "dominant", "--k", "3"]);
+    assert_ne!(decode(&default).2, decode(&largest).2);
+    assert_ne!(decode(&default).2, decode(&three).2);
+}
+
+#[test]
+fn k_without_dominant_is_a_usage_error() {
+    let output = run(&["film.mkv", "-o", "out.png", "--k", "5"]);
+    assert_eq!(output.status.code(), Some(2_i32));
+    assert!(stderr(&output).contains("only apply to --method dominant"));
 }
