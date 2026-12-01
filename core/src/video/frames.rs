@@ -92,8 +92,17 @@ impl FrameRequest {
     /// The video filter chain: constant frame rate first (so dropped frames
     /// are never scaled), then the crop, then scaling to the output size and
     /// converting to RGB in one step. In keyframes-only mode the order is
-    /// reversed: crop and scale the few keyframes, then repeat them. Scaling uses area averaging and bit-exact
-    /// arithmetic, so every CPU produces the same pixels.
+    /// reversed: crop and scale the few keyframes, then repeat them. Scaling
+    /// uses area averaging and bit-exact arithmetic, so every CPU produces the
+    /// same pixels.
+    ///
+    /// The `fps` filter always starts at time 0 (`start_time=0`), repeating
+    /// the first frame if the video starts later than the file (for example
+    /// after its audio), so frame `n` really shows time `n / frame_rate`. In
+    /// keyframes-only mode it also rounds up (`round=up`): each keyframe
+    /// first appears on the first output time at or after its own, so every
+    /// frame shows the latest keyframe at or before its time, never a later
+    /// one.
     ///
     /// The crop uses `exact=1`: by default FFmpeg rounds the crop position
     /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
@@ -122,11 +131,11 @@ impl FrameRequest {
                 let duration = seconds(duration_ms);
                 format!(
                     "{restart}{crop_and_scale},tpad=stop_mode=clone:stop_duration={duration},\
-                     fps={},trim=duration={duration}",
+                     fps={}:round=up:start_time=0,trim=duration={duration}",
                     self.frame_rate
                 )
             }
-            None => format!("fps={},{crop_and_scale}", self.frame_rate),
+            None => format!("fps={}:start_time=0,{crop_and_scale}", self.frame_rate),
         }
     }
 
@@ -536,7 +545,7 @@ mod tests {
     fn filter_sets_rate_then_crops_then_scales_bit_exactly() {
         assert_eq!(
             request().filter(),
-            "fps=30000/1001,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
+            "fps=30000/1001:start_time=0,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
         );
         let cropped = FrameRequest {
             crop: Some(Crop {
@@ -549,7 +558,7 @@ mod tests {
         };
         assert_eq!(
             cropped.filter(),
-            "fps=30000/1001,crop=1920:800:0:140:exact=1,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
+            "fps=30000/1001:start_time=0,crop=1920:800:0:140:exact=1,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
         );
     }
 
@@ -576,7 +585,7 @@ mod tests {
                 "-sws_flags",
                 "area+accurate_rnd+bitexact",
                 "-vf",
-                "fps=30000/1001,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24",
+                "fps=30000/1001:start_time=0,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24",
                 "-fps_mode",
                 "passthrough",
                 "-f",
@@ -631,7 +640,8 @@ mod tests {
         assert_eq!(
             r.filter(),
             "scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24,\
-             tpad=stop_mode=clone:stop_duration=7200.500,fps=1920/7200,trim=duration=7200.500"
+             tpad=stop_mode=clone:stop_duration=7200.500,fps=1920/7200:round=up:start_time=0,\
+             trim=duration=7200.500"
         );
         let args = texts(&r.args().unwrap());
         let skip = args.iter().position(|a| a == "-skip_frame").unwrap();

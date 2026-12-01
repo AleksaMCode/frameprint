@@ -721,3 +721,88 @@ fn crop_is_found_when_samples_fall_after_the_last_keyframe() {
     assert!((21..=22).contains(&found.y), "{found}");
     assert!((136..=138).contains(&found.height), "{found}");
 }
+
+#[test]
+fn quick_stripes_never_show_a_later_keyframe() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // Keyframes at 0 s (red) and 1/3 s (blue). With 8 stripes over 2 s the
+    // stripe times are 0, 0.25, 0.5, ...: the 0.25 s stripe must still be
+    // red, because blue only starts after it.
+    let clip = tools.make_clip(
+        "keyframe-at-a-third.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=0.3333333",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1.6666667",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "mpeg4",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,8)",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let (quick, frames) = barcode_in(&tools, &clip, Mode::Quick);
+    assert_eq!(frames, 8);
+    assert!(quick[..2].iter().all(|&c| reddish(c)), "{quick:?}");
+    assert!(quick[2..].iter().all(|&c| bluish(c)), "{quick:?}");
+}
+
+#[test]
+fn a_video_starting_after_its_audio_keeps_its_timing() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // Silent audio from 0 s; video from 0.6 s, red until 1.5 s, then blue.
+    // Stripe times 0, 0.25, ..., 1.75: before the video starts the first
+    // frame is repeated, so stripes 0 to 5 are red and 6 and 7 blue.
+    let clip = tools.make_clip(
+        "late-video.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=mono",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=0.9,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=0.5,format=gbrp",
+            "-filter_complex",
+            "[1][2]concat=n=2:v=1,setpts=PTS+0.6/TB[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "0:a",
+            "-t",
+            "2",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    let expected = [red, red, red, red, red, red, blue, blue];
+    for mode in [Mode::Quick, Mode::Full] {
+        let (colours, _) = barcode_in(&tools, &clip, mode);
+        assert_eq!(colours, expected, "{mode:?}");
+    }
+}
