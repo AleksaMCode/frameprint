@@ -17,12 +17,16 @@ use crate::render::{Error, Geometry, Layout, Size, check_size};
 /// # Errors
 ///
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
-/// outside the limits.
+/// outside the limits, [`Error::InvalidDpi`] for a print resolution of 0.
 pub fn draw(colours: &[Srgb8], layout: Layout, size: Size) -> Result<String, Error> {
     if colours.is_empty() {
         return Err(Error::NoColours);
     }
     check_size(size.width, size.height)?;
+    // The size in millimetres divides by the resolution.
+    if let Some(dpi @ 0) = size.dpi {
+        return Err(Error::InvalidDpi(dpi));
+    }
     Ok(match layout {
         Layout::Strip => strip(colours, size),
         Layout::Wheel { hole } => wheel(colours, size, hole),
@@ -338,6 +342,29 @@ mod tests {
             draw(&[RED], Layout::Wheel { hole: 0 }, screen(0, 4)),
             Err(Error::InvalidSize { .. })
         ));
+    }
+
+    #[test]
+    fn zero_dpi_is_refused() {
+        let size = Size {
+            dpi: Some(0),
+            ..screen(100, 100)
+        };
+        for layout in [Layout::Strip, Layout::Wheel { hole: 0 }] {
+            let err = draw(&[RED], layout, size).unwrap_err();
+            assert!(matches!(err, Error::InvalidDpi(0)), "{err:?}");
+            assert_eq!(
+                err.to_string(),
+                "invalid print resolution 0 DPI: must be at least 1"
+            );
+        }
+        // The smallest valid resolution still works.
+        let one = Size {
+            dpi: Some(1),
+            ..screen(1, 1)
+        };
+        let svg = draw(&[RED], Layout::Strip, one).unwrap();
+        assert!(svg.contains("width=\"25.4mm\" height=\"25.4mm\""), "{svg}");
     }
 
     #[test]

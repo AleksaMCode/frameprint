@@ -35,6 +35,9 @@ pub enum Error {
         /// Why it was refused.
         reason: String,
     },
+    /// The print resolution is not allowed.
+    #[error("invalid print resolution {0} DPI: must be at least 1")]
+    InvalidDpi(u32),
     /// There were no stripe colours to draw.
     #[error("no stripe colours to draw")]
     NoColours,
