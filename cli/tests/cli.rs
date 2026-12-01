@@ -76,7 +76,8 @@ fn help_flag_prints_usage() {
     assert!(output.status.success());
     let text = stdout(&output);
     assert!(text.contains("Usage: frameprint-cli"), "{text}");
-    assert!(text.contains("--output <PNG>"), "{text}");
+    assert!(text.contains("--output <FILE>"), "{text}");
+    assert!(text.contains("--layout <strip|wheel>"), "{text}");
 }
 
 #[test]
@@ -661,4 +662,211 @@ fn dpi_option_marks_a_screen_size_and_none_by_default() {
     let (_, marked) = tools.barcode(&clip, 8, 2, &["--dpi", "150"]);
     assert_eq!(pixels_per_metre(&marked), Some(5906));
     assert_eq!(decode(&marked).2, decode(&plain).2);
+}
+
+impl Tools {
+    /// Runs frameprint-cli on `input`, writing each of `names` in the
+    /// temporary folder, and returns its output and each file's bytes.
+    fn outputs(&self, input: &Path, names: &[&str], extra: &[&str]) -> (Output, Vec<Vec<u8>>) {
+        let paths: Vec<PathBuf> = names
+            .iter()
+            .map(|name| self.dir.path().join(name))
+            .collect();
+        let mut args: Vec<&OsStr> = vec![input.as_os_str()];
+        for path in &paths {
+            args.push("-o".as_ref());
+            args.push(path.as_os_str());
+        }
+        args.extend([
+            OsStr::new("--ffmpeg"),
+            self.ffmpeg.as_os_str(),
+            OsStr::new("--ffprobe"),
+            self.ffprobe.as_os_str(),
+        ]);
+        args.extend(extra.iter().map(OsStr::new));
+        let output = run(&args);
+        assert!(
+            output.status.success(),
+            "frameprint-cli failed: {}",
+            stderr(&output)
+        );
+        let files = paths
+            .iter()
+            .map(|path| std::fs::read(path).unwrap())
+            .collect();
+        (output, files)
+    }
+}
+
+/// Decodes an RGBA PNG into its size and pixels.
+fn decode_rgba(bytes: &[u8]) -> (u32, u32, Vec<[u8; 4]>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buffer).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgba);
+    buffer.truncate(info.buffer_size());
+    (info.width, info.height, buffer.as_chunks::<4>().0.to_vec())
+}
+
+#[test]
+fn one_decoding_writes_png_svg_and_json() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "red-blue.mkv");
+    let (output, files) = tools.outputs(
+        &clip,
+        &["strip.png", "strip.svg", "stripes.json"],
+        &["--size", "8x2", "--crop", "off"],
+    );
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    let row = [red, red, red, red, blue, blue, blue, blue];
+    assert_eq!(decode(&files[0]).2, [row, row].concat());
+    assert_golden("red-blue-8x2.png", &files[0]);
+    assert_golden("red-blue-8x2.svg", &files[1]);
+    assert_golden("red-blue-8.json", &files[2]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    assert!(
+        svg.contains("<rect x=\"0\" width=\"4\" height=\"1\" fill=\"#ff0000\"/>"),
+        "{svg}"
+    );
+    assert!(
+        svg.contains("<rect x=\"4\" width=\"4\" height=\"1\" fill=\"#0000ff\"/>"),
+        "{svg}"
+    );
+    let json = String::from_utf8(files[2].clone()).unwrap();
+    assert!(json.contains("\"input\": \"red-blue.mkv\","), "{json}");
+    assert!(json.contains("\"duration\": 2.000,"), "{json}");
+    assert!(
+        json.contains("{\"start\": 1.750, \"end\": 2.000, \"colour\": \"#0000ff\""),
+        "{json}"
+    );
+
+    let out = stdout(&output);
+    let folder = tools.dir.path();
+    let expected = format!(
+        "Wrote {}, {}, {} (8x2, 8 stripes, no crop)",
+        folder.join("strip.png").display(),
+        folder.join("strip.svg").display(),
+        folder.join("stripes.json").display()
+    );
+    assert_eq!(out.trim(), expected);
+}
+
+#[test]
+fn wheel_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "wheel.mkv");
+    let (output, files) = tools.outputs(
+        &clip,
+        &["wheel.png", "wheel.svg"],
+        &[
+            "--layout",
+            "wheel",
+            "--size",
+            "24x24",
+            "--stripes",
+            "8",
+            "--crop",
+            "off",
+        ],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (24, 24));
+    let at = |x: usize, y: usize| pixels[y * 24 + x];
+    // Red on the right half (the first second), blue on the left, clear
+    // corners.
+    assert_eq!(at(18, 12), [255, 0, 0, 255]);
+    assert_eq!(at(5, 12), [0, 0, 255, 255]);
+    assert_eq!(at(0, 0), [0, 0, 0, 0]);
+    assert_eq!(at(23, 23), [0, 0, 0, 0]);
+    assert_golden("red-blue-wheel-24.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    assert_eq!(svg.matches("<path ").count(), 2, "{svg}");
+    assert_golden("red-blue-wheel-24.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(wheel, 24x24, 8 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn test_pattern_wheel_and_json_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // Many different stripes and a hole, so anti-aliasing, merging and
+    // number formatting are all exercised.
+    let clip = test_pattern(&tools);
+    let (_, files) = tools.outputs(
+        &clip,
+        &["pattern.png", "pattern.svg", "pattern.json"],
+        &[
+            "--layout",
+            "wheel",
+            "--hole",
+            "30",
+            "--size",
+            "64x48",
+            "--stripes",
+            "50",
+        ],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (64, 48));
+    // The middle of the hole is clear; somewhere on the ring is opaque.
+    assert_eq!(pixels[24 * 64 + 32], [0, 0, 0, 0]);
+    assert_eq!(pixels[2 * 64 + 32][3], 255);
+    assert_golden("testsrc2-wheel-64x48.png", &files[0]);
+    assert_golden("testsrc2-wheel-64x48.svg", &files[1]);
+    assert_golden("testsrc2-50.json", &files[2]);
+}
+
+#[test]
+fn a_wheel_is_the_same_with_one_or_many_threads() {
+    let Some(tools) = tools() else { return };
+    let clip = test_pattern(&tools);
+    let wheel = |threads: &str| {
+        let png = tools.dir.path().join(format!("threads-{threads}.png"));
+        let output = run_with_env(
+            &[
+                clip.as_os_str(),
+                "-o".as_ref(),
+                png.as_os_str(),
+                "--layout".as_ref(),
+                "wheel".as_ref(),
+                "--size".as_ref(),
+                "200x200".as_ref(),
+                "--ffmpeg".as_ref(),
+                tools.ffmpeg.as_os_str(),
+                "--ffprobe".as_ref(),
+                tools.ffprobe.as_os_str(),
+            ],
+            &[("RAYON_NUM_THREADS", threads)],
+        );
+        assert!(output.status.success(), "{}", stderr(&output));
+        std::fs::read(&png).unwrap()
+    };
+    assert_eq!(wheel("1"), wheel("8"));
+}
+
+#[test]
+fn unknown_output_formats_are_a_usage_error_before_any_decoding() {
+    let dir = TempDir::new().unwrap();
+    let output = run(&[
+        dir.path().join("missing.mkv").into_os_string(),
+        OsString::from("-o"),
+        dir.path().join("out.png").into_os_string(),
+        OsString::from("-o"),
+        dir.path().join("out.jpg").into_os_string(),
+        OsString::from("--ffmpeg"),
+        dir.path().join("no-ffmpeg").into_os_string(),
+    ]);
+    assert_eq!(output.status.code(), Some(2_i32));
+    let err = stderr(&output);
+    assert!(err.contains("out.jpg"), "{err}");
+    assert!(err.contains("use a .png, .svg or .json file"), "{err}");
+    assert!(!dir.path().join("out.png").exists());
 }

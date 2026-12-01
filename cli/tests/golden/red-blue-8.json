@@ -1,0 +1,19 @@
+{
+  "format": "frameprint-stripes",
+  "version": 1,
+  "input": "red-blue.mkv",
+  "duration": 2.000,
+  "mode": "full",
+  "method": "average",
+  "crop": null,
+  "stripes": [
+    {"start": 0.000, "end": 0.250, "colour": "#ff0000", "lightness": 0.6280},
+    {"start": 0.250, "end": 0.500, "colour": "#ff0000", "lightness": 0.6280},
+    {"start": 0.500, "end": 0.750, "colour": "#ff0000", "lightness": 0.6280},
+    {"start": 0.750, "end": 1.000, "colour": "#ff0000", "lightness": 0.6280},
+    {"start": 1.000, "end": 1.250, "colour": "#0000ff", "lightness": 0.4520},
+    {"start": 1.250, "end": 1.500, "colour": "#0000ff", "lightness": 0.4520},
+    {"start": 1.500, "end": 1.750, "colour": "#0000ff", "lightness": 0.4520},
+    {"start": 1.750, "end": 2.000, "colour": "#0000ff", "lightness": 0.4520}
+  ]
+}

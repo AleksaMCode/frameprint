@@ -136,6 +136,15 @@ pub enum Mode {
     Quick,
 }
 
+impl fmt::Display for Mode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Full => "full",
+            Self::Quick => "quick",
+        })
+    }
+}
+
 /// What to compute.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
@@ -194,6 +203,9 @@ pub struct Barcode {
     pub colours: Vec<Srgb8>,
     /// The crop that was applied, if any.
     pub crop: Option<Crop>,
+    /// Length of the video's timeline in milliseconds, which the stripes
+    /// divide evenly.
+    pub duration_ms: u64,
 }
 
 /// The FFmpeg executables to use.
@@ -458,7 +470,11 @@ pub fn compute(
     let colours = collector.finish().ok_or_else(|| Error::NoFrames {
         input: input.to_path_buf(),
     })?;
-    Ok(Barcode { colours, crop })
+    Ok(Barcode {
+        colours,
+        crop,
+        duration_ms,
+    })
 }
 
 #[cfg(test)]
@@ -669,6 +685,8 @@ mod tests {
         }
         let err = "median".parse::<Method>().unwrap_err();
         assert_eq!(err, r#"expected average or dominant, got "median""#);
+        assert_eq!(Mode::Full.to_string(), "full");
+        assert_eq!(Mode::Quick.to_string(), "quick");
         let options = Options::new(1920);
         assert_eq!(options.stripes, 1920);
         assert_eq!(options.crop, CropMode::Auto);

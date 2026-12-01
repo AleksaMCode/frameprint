@@ -1,4 +1,6 @@
-//! Drawing barcodes and writing them as PNG.
+//! Drawing barcodes as images and writing files.
+
+mod wheel;
 
 use std::fmt;
 use std::io::{self, BufWriter, Write};
@@ -6,6 +8,8 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::colour::Srgb8;
+
+pub use wheel::{Geometry, MAX_HOLE, wheel};
 
 /// Largest accepted image side, in pixels (A2 at 300 DPI is 7016).
 pub const MAX_SIDE: u32 = 32_768;
@@ -46,6 +50,42 @@ pub enum Error {
         #[source]
         source: io::Error,
     },
+}
+
+/// How the stripes are arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Layout {
+    /// Side by side, left to right: the classic barcode.
+    #[default]
+    Strip,
+    /// Slices of a circle, clockwise from 12 o'clock.
+    Wheel {
+        /// Size of the hole in the middle, as a percentage of the diameter
+        /// (0 to [`MAX_HOLE`]).
+        hole: u8,
+    },
+}
+
+impl FromStr for Layout {
+    type Err = String;
+
+    /// Parses `strip` or `wheel` (without a hole), in any case.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "strip" => Ok(Self::Strip),
+            "wheel" => Ok(Self::Wheel { hole: 0 }),
+            _ => Err(format!("expected strip or wheel, got {text:?}")),
+        }
+    }
+}
+
+impl fmt::Display for Layout {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Strip => f.write_str("strip"),
+            Self::Wheel { .. } => f.write_str("wheel"),
+        }
+    }
 }
 
 /// An output size, with a print resolution for print sizes.
@@ -129,16 +169,17 @@ pub fn pixels_per_metre(dpi: u32) -> u32 {
     u32::try_from(ppm).unwrap_or(u32::MAX)
 }
 
-/// An 8-bit RGB image, row by row.
+/// An 8-bit RGB image, with or without an alpha channel, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RgbImage {
+pub struct Image {
     width: u32,
     height: u32,
     data: Vec<u8>,
     dpi: Option<u32>,
+    alpha: bool,
 }
 
-impl RgbImage {
+impl Image {
     /// Width in pixels.
     pub const fn width(&self) -> u32 {
         self.width
@@ -149,9 +190,20 @@ impl RgbImage {
         self.height
     }
 
-    /// Raw RGB bytes, 3 per pixel, row by row.
+    /// Raw bytes, row by row: RGB (3 per pixel), or RGBA (4 per pixel,
+    /// not premultiplied) when the image has an alpha channel.
     pub fn as_bytes(&self) -> &[u8] {
         &self.data
+    }
+
+    /// True when the image has an alpha channel (see [`Image::alpha`]).
+    pub const fn has_alpha(&self) -> bool {
+        self.alpha
+    }
+
+    /// Bytes per pixel.
+    const fn channels(&self) -> u64 {
+        if self.alpha { 4 } else { 3 }
     }
 
     /// Print resolution stored with the image, if any.
@@ -166,17 +218,32 @@ impl RgbImage {
         Self { dpi, ..self }
     }
 
-    /// The pixel at (`x`, `y`), or `None` outside the image.
+    /// The colour of the pixel at (`x`, `y`), or `None` outside the image.
     pub fn pixel(&self, x: u32, y: u32) -> Option<Srgb8> {
+        match *self.bytes_at(x, y)? {
+            [red, green, blue, ..] => Some(Srgb8::new(red, green, blue)),
+            _ => None,
+        }
+    }
+
+    /// The opacity of the pixel at (`x`, `y`), from 0 (transparent) to 255
+    /// (opaque, as every pixel of an image without alpha), or `None` outside
+    /// the image.
+    pub fn alpha(&self, x: u32, y: u32) -> Option<u8> {
+        let bytes = self.bytes_at(x, y)?;
+        Some(if self.alpha { *bytes.get(3)? } else { u8::MAX })
+    }
+
+    /// The bytes of the pixel at (`x`, `y`).
+    fn bytes_at(&self, x: u32, y: u32) -> Option<&[u8]> {
         if x >= self.width || y >= self.height {
             return None;
         }
-        let index = (u64::from(y) * u64::from(self.width) + u64::from(x)) * 3;
+        let channels = self.channels();
+        let index = (u64::from(y) * u64::from(self.width) + u64::from(x)) * channels;
         let start = usize::try_from(index).ok()?;
-        match *self.data.get(start..start.checked_add(3)?)? {
-            [red, green, blue] => Some(Srgb8::new(red, green, blue)),
-            _ => None,
-        }
+        let end = start.checked_add(usize::try_from(channels).ok()?)?;
+        self.data.get(start..end)
     }
 
     /// Encodes as PNG. The compression and filter settings are fixed so the
@@ -194,7 +261,11 @@ impl RgbImage {
     /// [`Error::Png`] if encoding or writing to `writer` fails.
     pub fn encode_png(&self, writer: impl Write) -> Result<(), Error> {
         let mut encoder = png::Encoder::new(writer, self.width, self.height);
-        encoder.set_color(png::ColorType::Rgb);
+        encoder.set_color(if self.alpha {
+            png::ColorType::Rgba
+        } else {
+            png::ColorType::Rgb
+        });
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::Filter::Adaptive);
@@ -212,54 +283,83 @@ impl RgbImage {
         Ok(())
     }
 
-    /// Writes a PNG file.
-    ///
-    /// The image is first written to a new temporary file in the same folder,
-    /// created exclusively under a random name, so it can never overwrite or
-    /// delete a file this call did not create. Only after encoding, flushing
-    /// and syncing succeed is it renamed over `path`, so an interrupted save
-    /// never leaves a broken PNG and never damages an existing one. On failure
-    /// the temporary file is removed.
+    /// Writes a PNG file, safely (see [`save_with`]).
     ///
     /// # Errors
     ///
     /// [`Error::Write`] if the file cannot be written, [`Error::Png`] if
     /// encoding fails.
     pub fn save_png(&self, path: &Path) -> Result<(), Error> {
-        let write_error = |source| Error::Write {
-            path: path.to_path_buf(),
-            source,
-        };
-        // Dropping `temp` on any early return deletes it, and only it.
-        let mut temp = tempfile::Builder::new()
-            .prefix(TEMP_PREFIX)
-            .suffix(TEMP_SUFFIX)
-            .tempfile_in(folder_of(path))
-            .map_err(write_error)?;
-        {
-            let mut writer = BufWriter::new(temp.as_file_mut());
-            self.encode_png(&mut writer)?;
-            writer.flush().map_err(write_error)?;
-        }
-        temp.as_file().sync_all().map_err(write_error)?;
-
-        // Close the file and mark it as a normal file (on Windows, tempfile
-        // creates it with the "temporary" attribute). If this fails, the
-        // returned error still owns the temporary path and deletes it.
-        let kept = temp
-            .into_temp_path()
-            .keep()
-            .map_err(|err| write_error(err.error))?;
-        // `std::fs::rename` rather than tempfile's `persist`: it replaces an
-        // existing file atomically on both platforms and also handles paths
-        // longer than Windows' traditional 260-character limit.
-        if let Err(source) = std::fs::rename(&kept, path) {
-            // Best effort: the rename error below matters more.
-            let _ = std::fs::remove_file(&kept);
-            return Err(write_error(source));
-        }
-        Ok(())
+        save_with(path, |writer| self.encode_png(writer))
     }
+}
+
+/// Writes `text` to a file, safely (see [`save_with`]).
+///
+/// # Errors
+///
+/// [`Error::Write`] if the file cannot be written.
+pub fn save_text(path: &Path, text: &str) -> Result<(), Error> {
+    save_with(path, |writer| {
+        writer
+            .write_all(text.as_bytes())
+            .map_err(|source| Error::Write {
+                path: path.to_path_buf(),
+                source,
+            })
+    })
+}
+
+/// Writes a file with `write`, so that it is either complete or untouched.
+///
+/// The content is first written to a new temporary file in the same folder,
+/// created exclusively under a random name, so it can never overwrite or
+/// delete a file this call did not create. Only after writing, flushing and
+/// syncing succeed is it renamed over `path`, so an interrupted save never
+/// leaves a broken file and never damages an existing one. On failure the
+/// temporary file is removed.
+///
+/// # Errors
+///
+/// [`Error::Write`] if the file cannot be written, or the error `write`
+/// returns.
+pub fn save_with(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> Result<(), Error>,
+) -> Result<(), Error> {
+    let write_error = |source| Error::Write {
+        path: path.to_path_buf(),
+        source,
+    };
+    // Dropping `temp` on any early return deletes it, and only it.
+    let mut temp = tempfile::Builder::new()
+        .prefix(TEMP_PREFIX)
+        .suffix(TEMP_SUFFIX)
+        .tempfile_in(folder_of(path))
+        .map_err(write_error)?;
+    {
+        let mut writer = BufWriter::new(temp.as_file_mut());
+        write(&mut writer)?;
+        writer.flush().map_err(write_error)?;
+    }
+    temp.as_file().sync_all().map_err(write_error)?;
+
+    // Close the file and mark it as a normal file (on Windows, tempfile
+    // creates it with the "temporary" attribute). If this fails, the
+    // returned error still owns the temporary path and deletes it.
+    let kept = temp
+        .into_temp_path()
+        .keep()
+        .map_err(|err| write_error(err.error))?;
+    // `std::fs::rename` rather than tempfile's `persist`: it replaces an
+    // existing file atomically on both platforms and also handles paths
+    // longer than Windows' traditional 260-character limit.
+    if let Err(source) = std::fs::rename(&kept, path) {
+        // Best effort: the rename error below matters more.
+        let _ = std::fs::remove_file(&kept);
+        return Err(write_error(source));
+    }
+    Ok(())
 }
 
 /// The folder `path` is in. A bare file name such as `out.png` has an empty
@@ -279,12 +379,12 @@ fn folder_of(path: &Path) -> &Path {
 ///
 /// [`Error::InvalidSize`] explaining which limit is broken.
 pub fn check_size(width: u32, height: u32) -> Result<(), Error> {
-    checked_bytes(width, height).map(|_| ())
+    checked_bytes(width, height, 4).map(|_| ())
 }
 
 /// Checks an image size against [`MAX_SIDE`] and [`MAX_PIXELS`] and returns
-/// its byte length.
-fn checked_bytes(width: u32, height: u32) -> Result<usize, Error> {
+/// its byte length with `channels` bytes per pixel.
+fn checked_bytes(width: u32, height: u32, channels: u64) -> Result<usize, Error> {
     let refuse = |reason: String| Error::InvalidSize {
         width,
         height,
@@ -300,7 +400,20 @@ fn checked_bytes(width: u32, height: u32) -> Result<usize, Error> {
     if pixels > MAX_PIXELS {
         return Err(refuse(format!("at most {MAX_PIXELS} pixels")));
     }
-    usize::try_from(pixels * 3).map_err(|_| refuse("too large for this machine".to_owned()))
+    usize::try_from(pixels * channels).map_err(|_| refuse("too large for this machine".to_owned()))
+}
+
+/// Draws the stripes in `layout` on a `width` × `height` image.
+///
+/// # Errors
+///
+/// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
+/// outside the limits.
+pub fn draw(colours: &[Srgb8], layout: Layout, width: u32, height: u32) -> Result<Image, Error> {
+    match layout {
+        Layout::Strip => strip(colours, width, height),
+        Layout::Wheel { hole } => wheel(colours, width, height, hole),
+    }
 }
 
 /// Draws a horizontal barcode: the stripes side by side, stretched to
@@ -311,11 +424,11 @@ fn checked_bytes(width: u32, height: u32) -> Result<usize, Error> {
 ///
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
-pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<RgbImage, Error> {
+pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<Image, Error> {
     if colours.is_empty() {
         return Err(Error::NoColours);
     }
-    let bytes = checked_bytes(width, height)?;
+    let bytes = checked_bytes(width, height, 3)?;
     let stripes = u64::try_from(colours.len()).unwrap_or(u64::MAX);
     let row: Vec<u8> = (0..u64::from(width))
         .flat_map(|x| {
@@ -328,11 +441,12 @@ pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<RgbImage, Err
     for _ in 0..height {
         data.extend_from_slice(&row);
     }
-    Ok(RgbImage {
+    Ok(Image {
         width,
         height,
         data,
         dpi: None,
+        alpha: false,
     })
 }
 
@@ -346,7 +460,7 @@ mod tests {
     const GREEN: Srgb8 = Srgb8::new(0, 255, 0);
     const BLUE: Srgb8 = Srgb8::new(0, 0, 255);
 
-    fn columns(image: &RgbImage, y: u32) -> Vec<Srgb8> {
+    fn columns(image: &Image, y: u32) -> Vec<Srgb8> {
         (0..image.width())
             .map(|x| image.pixel(x, y).unwrap())
             .collect()
@@ -400,6 +514,68 @@ mod tests {
         assert_eq!(image.pixel(1, 1), Some(RED));
         assert_eq!(image.pixel(2, 0), None);
         assert_eq!(image.pixel(0, 2), None);
+        assert_eq!(image.alpha(1, 1), Some(255));
+        assert_eq!(image.alpha(2, 0), None);
+        assert!(!image.has_alpha());
+    }
+
+    #[test]
+    fn layouts_parse_and_print() {
+        assert_eq!("strip".parse::<Layout>(), Ok(Layout::Strip));
+        assert_eq!(" Wheel ".parse::<Layout>(), Ok(Layout::Wheel { hole: 0 }));
+        let err = "spiral".parse::<Layout>().unwrap_err();
+        assert_eq!(err, "expected strip or wheel, got \"spiral\"");
+        assert_eq!(Layout::Strip.to_string(), "strip");
+        assert_eq!(Layout::Wheel { hole: 30 }.to_string(), "wheel");
+        assert_eq!(Layout::default(), Layout::Strip);
+    }
+
+    #[test]
+    fn draw_uses_the_layout() {
+        let colours = [RED, BLUE];
+        assert_eq!(
+            draw(&colours, Layout::Strip, 4, 2).unwrap(),
+            strip(&colours, 4, 2).unwrap()
+        );
+        let wheel_image = draw(&colours, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
+        assert_eq!(wheel_image, wheel(&colours, 9, 9, 20).unwrap());
+        assert!(wheel_image.has_alpha());
+    }
+
+    #[test]
+    fn wheel_png_keeps_its_transparency() {
+        let image = wheel(&[RED, BLUE], 16, 16, 0).unwrap();
+        let mut bytes = Vec::new();
+        image.encode_png(&mut bytes).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&bytes))
+            .read_info()
+            .unwrap();
+        let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+        let info = reader.next_frame(&mut buffer).unwrap();
+        assert_eq!(info.color_type, png::ColorType::Rgba);
+        buffer.truncate(info.buffer_size());
+        assert_eq!(buffer, image.as_bytes());
+    }
+
+    #[test]
+    fn save_text_writes_the_whole_text() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("stripes.json");
+        fs::write(&path, b"old").unwrap();
+        save_text(&path, "{\"stripes\": []}\n").unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{\"stripes\": []}\n");
+        assert_eq!(files_in(dir.path()), ["stripes.json"]);
+        let missing = dir.path().join("missing").join("out.svg");
+        assert!(matches!(save_text(&missing, "x"), Err(Error::Write { .. })));
+    }
+
+    #[test]
+    fn a_failing_writer_leaves_no_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("out.svg");
+        let err = save_with(&path, |_| Err(Error::NoColours)).unwrap_err();
+        assert!(matches!(err, Error::NoColours), "{err:?}");
+        assert_eq!(files_in(dir.path()), Vec::<String>::new());
     }
 
     #[test]
