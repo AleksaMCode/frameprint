@@ -266,6 +266,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn unwritable_destination_is_reported() {
+        let dir = TempDir::new().unwrap();
+        let archive = dir.path().join("archive.zip");
+        make_zip(&archive, ENTRIES);
+        let wanted = [Wanted {
+            file_name: "ffmpeg".to_owned(),
+            dest: dir.path().join("missing-folder").join("ffmpeg"),
+        }];
+        let err = extract(&archive, ArchiveKind::Zip, &wanted).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("could not extract ffmpeg-n9/bin/ffmpeg"),
+            "{err:#}"
+        );
+    }
+
+    #[test]
     fn replaces_existing_files() {
         let dir = TempDir::new().unwrap();
         let archive = dir.path().join("archive.zip");

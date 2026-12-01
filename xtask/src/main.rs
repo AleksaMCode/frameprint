@@ -22,13 +22,18 @@ fn main() -> ExitCode {
         }
     };
 
+    execute(&task, workspace_root())
+}
+
+/// Runs `task` for the workspace at `root`.
+fn execute(task: &Task, root: &Path) -> ExitCode {
     match task {
         Task::Help => {
             println!("{}", usage());
             ExitCode::SUCCESS
         }
-        Task::FetchFfmpeg => match ffmpeg::run(workspace_root()) {
-            Ok(()) => ExitCode::SUCCESS,
+        Task::FetchFfmpeg => match ffmpeg::run(root) {
+            Ok(_) => ExitCode::SUCCESS,
             Err(err) => {
                 eprintln!("error: {err:#}");
                 ExitCode::FAILURE
@@ -118,6 +123,20 @@ mod tests {
         let text = usage();
         assert!(text.contains("fetch-ffmpeg"));
         assert!(text.contains("help"));
+    }
+
+    #[test]
+    fn execute_help_succeeds() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(execute(&Task::Help, dir.path()), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn execute_fetch_ffmpeg_fails_cleanly_without_a_pins_file() {
+        // An empty folder has no xtask/ffmpeg.toml, so the task stops with an
+        // error before any download.
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(execute(&Task::FetchFfmpeg, dir.path()), ExitCode::FAILURE);
     }
 
     #[test]

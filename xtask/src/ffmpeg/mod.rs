@@ -44,13 +44,24 @@ pub enum Outcome {
 }
 
 /// Runs the whole task for the machine xtask was built for.
-pub fn run(root: &Path) -> Result<()> {
-    let pins = Pins::load(&under(root, PINS_FILE))?;
-    let build = pins.for_triple(TARGET_TRIPLE)?;
-    let dest = under(root, BINARIES_DIR);
-    let outcome = install(&pins, build, &dest, &mut download)?;
+pub fn run(root: &Path) -> Result<Outcome> {
+    run_with(root, TARGET_TRIPLE, &mut download, &core_ffmpeg::build_info)
+}
 
-    for (tool, path, info) in verify(&dest, &build.triple, &core_ffmpeg::build_info)? {
+/// Runs the whole task for `triple` in the workspace at `root`, downloading
+/// with `open` and checking the installed tools with `inspect`.
+pub fn run_with(
+    root: &Path,
+    triple: &str,
+    open: &mut Opener<'_>,
+    inspect: &Inspector<'_>,
+) -> Result<Outcome> {
+    let pins = Pins::load(&under(root, PINS_FILE))?;
+    let build = pins.for_triple(triple)?;
+    let dest = under(root, BINARIES_DIR);
+    let outcome = install(&pins, build, &dest, open)?;
+
+    for (tool, path, info) in verify(&dest, &build.triple, inspect)? {
         println!("{tool} {} works: {}", info.version, path.display());
     }
     match outcome {
@@ -60,7 +71,7 @@ pub fn run(root: &Path) -> Result<()> {
         ),
         Outcome::Installed => println!("Installed FFmpeg {} for {}", pins.version, build.triple),
     }
-    Ok(())
+    Ok(outcome)
 }
 
 /// Installs `build` into `dest` unless it is already there, using `open` to
@@ -394,9 +405,8 @@ mod tests {
         let fx = fixture("x86_64-unknown-linux-gnu");
         let build = &fx.pins.targets[0];
         let mut tampered = fx.archive.clone();
-        if let Some(last) = tampered.last_mut() {
-            *last ^= 0xFF;
-        }
+        let last = tampered.len() - 1;
+        tampered[last] ^= 0xFF;
         let mut calls = Vec::new();
         let err = install(&fx.pins, build, &fx.dest, &mut serve(tampered, &mut calls)).unwrap_err();
         assert!(format!("{err:#}").contains("checksum mismatch"), "{err:#}");
@@ -505,6 +515,188 @@ mod tests {
         .unwrap();
         assert_eq!(outcome, Outcome::Installed);
         assert_eq!(calls.len(), 1);
+    }
+
+    /// A temporary workspace whose `xtask/ffmpeg.toml` pins the fixture's
+    /// archive.
+    fn workspace(fx: &Fixture) -> TempDir {
+        let root = TempDir::new().unwrap();
+        let build = &fx.pins.targets[0];
+        let pins_file = under(root.path(), PINS_FILE);
+        fs::create_dir_all(pins_file.parent().unwrap()).unwrap();
+        fs::write(
+            &pins_file,
+            format!(
+                "release = \"{}\"\nversion = \"{}\"\n[[target]]\ntriple = \"{}\"\nasset = \"{}\"\nsha256 = \"{}\"\n",
+                fx.pins.release, fx.pins.version, build.triple, build.asset, build.sha256
+            ),
+        )
+        .unwrap();
+        root
+    }
+
+    #[test]
+    fn run_with_installs_then_reports_up_to_date() {
+        let fx = fixture(LINUX);
+        let root = workspace(&fx);
+        let lgpl = |_: Tool, _: &Path| Ok(info("--enable-version3"));
+        let mut calls = Vec::new();
+        let first = run_with(
+            root.path(),
+            LINUX,
+            &mut serve(fx.archive.clone(), &mut calls),
+            &lgpl,
+        )
+        .unwrap();
+        assert_eq!(first, Outcome::Installed);
+        let second = run_with(
+            root.path(),
+            LINUX,
+            &mut serve(fx.archive.clone(), &mut calls),
+            &lgpl,
+        )
+        .unwrap();
+        assert_eq!(second, Outcome::UpToDate);
+        assert_eq!(calls.len(), 1);
+        assert!(
+            under(root.path(), BINARIES_DIR)
+                .join(format!("ffmpeg-{LINUX}"))
+                .is_file()
+        );
+    }
+
+    #[test]
+    fn run_with_reports_a_broken_install_and_drops_the_stamp() {
+        let fx = fixture(LINUX);
+        let root = workspace(&fx);
+        let mut calls = Vec::new();
+        let err = run_with(
+            root.path(),
+            LINUX,
+            &mut serve(fx.archive.clone(), &mut calls),
+            &core_ffmpeg::build_info,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("does not work"), "{err:#}");
+        assert!(
+            !under(root.path(), BINARIES_DIR)
+                .join(format!(".ffmpeg-{LINUX}.sha256"))
+                .exists()
+        );
+    }
+
+    #[test]
+    fn run_with_rejects_an_unpinned_platform() {
+        let fx = fixture(LINUX);
+        let root = workspace(&fx);
+        let mut calls = Vec::new();
+        let err = run_with(
+            root.path(),
+            "riscv64gc-unknown-linux-gnu",
+            &mut serve(fx.archive.clone(), &mut calls),
+            &|_, _| Ok(info("")),
+        )
+        .unwrap_err();
+        assert!(
+            format!("{err:#}").contains("no pinned FFmpeg build for riscv64gc"),
+            "{err:#}"
+        );
+        assert_eq!(calls, Vec::<String>::new());
+    }
+
+    #[test]
+    fn run_reports_the_installed_sidecars_as_up_to_date() {
+        // Uses the real workspace. Runs only when `cargo xtask fetch-ffmpeg`
+        // has installed FFmpeg, so it never downloads anything itself.
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let stamp = stamp_path(&under(root, BINARIES_DIR), TARGET_TRIPLE);
+        if !stamp.is_file() {
+            assert!(
+                std::env::var_os("FRAMEPRINT_REQUIRE_FFMPEG").is_none_or(|v| v != "1"),
+                "FFmpeg is not installed; run `cargo xtask fetch-ffmpeg`"
+            );
+            eprintln!("skipped: FFmpeg is not installed");
+            return;
+        }
+        assert_eq!(run(root).unwrap(), Outcome::UpToDate);
+    }
+
+    /// Serves one HTTP response on 127.0.0.1 and returns a URL for it.
+    fn serve_http_once(status: &'static str, body: &'static [u8]) -> String {
+        use std::io::Write;
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = Vec::new();
+            let mut buffer = [0_u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let read = stream.read(&mut buffer).unwrap();
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(body).unwrap();
+        });
+        format!("http://{address}/ffmpeg.zip")
+    }
+
+    #[test]
+    fn download_streams_the_response_body() {
+        let url = serve_http_once("200 OK", b"archive bytes");
+        let mut body = Vec::new();
+        download(&url).unwrap().read_to_end(&mut body).unwrap();
+        assert_eq!(body, b"archive bytes");
+    }
+
+    #[test]
+    fn download_reports_http_errors() {
+        let url = serve_http_once("404 Not Found", b"");
+        let err = download(&url).err().unwrap();
+        assert!(
+            format!("{err:#}").starts_with(&format!("could not download {url}")),
+            "{err:#}"
+        );
+    }
+
+    #[test]
+    fn install_reports_a_download_folder_it_cannot_create() {
+        let fx = fixture(LINUX);
+        fs::write(&fx.dest, b"a file where the folder should be").unwrap();
+        let mut calls = Vec::new();
+        let err = install(
+            &fx.pins,
+            &fx.pins.targets[0],
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("could not create"), "{err:#}");
+        assert_eq!(calls, Vec::<String>::new());
+    }
+
+    #[test]
+    fn install_reports_a_stamp_it_cannot_remove() {
+        let fx = fixture(LINUX);
+        fs::create_dir_all(fx.dest.join(format!(".ffmpeg-{LINUX}.sha256"))).unwrap();
+        let mut calls = Vec::new();
+        let err = install(
+            &fx.pins,
+            &fx.pins.targets[0],
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("could not remove"), "{err:#}");
     }
 
     #[test]
