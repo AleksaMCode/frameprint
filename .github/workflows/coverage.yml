@@ -46,6 +46,8 @@ jobs:
 
       - name: Cache dependencies and build output
         uses: Swatinem/rust-cache@v2
+        with:
+          cache-bin: "false"
 
       - name: Run tests with coverage
         run: make coverage
