@@ -44,6 +44,10 @@ struct Args {
         help = "ffprobe to use [default: $FRAMEPRINT_FFPROBE, next to this program, or PATH]"
     )]
     ffprobe: Option<PathBuf>,
+
+    /// Don't print progress. Errors and the final summary are still printed.
+    #[arg(short, long)]
+    quiet: bool,
 }
 
 /// Accepted image sides: 1 to the renderer's limit.
@@ -65,7 +69,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Makes the barcode and returns a one-line summary. Progress goes to `log`.
+/// Makes the barcode and returns a one-line summary. Progress goes to `log`
+/// unless `--quiet` was given.
 fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     let locate = |tool: Tool, explicit: &Option<PathBuf>| {
         Search::from_environment(tool, explicit.clone()).locate(tool)
@@ -78,7 +83,7 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     let mut shown = 0;
     let colours = barcode::average_stripes(&tools, &args.input, args.width, &mut |progress| {
         let step = tenths(progress);
-        if step > shown {
+        if step > shown && !args.quiet {
             shown = step;
             // Progress is informational; a closed stderr must not stop the work.
             let _ = writeln!(log, "{}%", step * 10);
@@ -122,6 +127,7 @@ mod tests {
         assert_eq!(args.output, PathBuf::from("out.png"));
         assert_eq!((args.width, args.height), (1920, 1080));
         assert_eq!((args.ffmpeg, args.ffprobe), (None, None));
+        assert!(!args.quiet);
     }
 
     #[test]
@@ -143,6 +149,16 @@ mod tests {
         assert_eq!((args.width, args.height), (3840, 200));
         assert_eq!(args.ffmpeg, Some(PathBuf::from("/opt/ffmpeg")));
         assert_eq!(args.ffprobe, Some(PathBuf::from("/opt/ffprobe")));
+    }
+
+    #[test]
+    fn quiet_has_a_short_and_a_long_form() {
+        assert!(parse(&["film.mkv", "-o", "out.png", "-q"]).unwrap().quiet);
+        assert!(
+            parse(&["film.mkv", "-o", "out.png", "--quiet"])
+                .unwrap()
+                .quiet
+        );
     }
 
     #[test]
@@ -225,6 +241,7 @@ mod tests {
             height: 2,
             ffmpeg: Some(dir.path().join("no-ffmpeg")),
             ffprobe: Some(dir.path().join("no-ffprobe")),
+            quiet: false,
         };
         let mut log = Vec::new();
         let err = run(&args, &mut log).unwrap_err();

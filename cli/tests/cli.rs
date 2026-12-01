@@ -168,11 +168,12 @@ impl Tools {
         path
     }
 
-    /// Runs frameprint-cli on `input` and returns its output and the PNG.
-    fn barcode(&self, input: &Path, width: u32, height: u32) -> (Output, Vec<u8>) {
+    /// Runs frameprint-cli on `input` (plus `extra` arguments) and returns
+    /// its output and the PNG.
+    fn barcode(&self, input: &Path, width: u32, height: u32, extra: &[&str]) -> (Output, Vec<u8>) {
         let png = self.dir.path().join("barcode.png");
         let (width, height) = (width.to_string(), height.to_string());
-        let args: [&OsStr; 11] = [
+        let mut args: Vec<&OsStr> = vec![
             input.as_os_str(),
             "-o".as_ref(),
             png.as_os_str(),
@@ -185,6 +186,7 @@ impl Tools {
             "--ffprobe".as_ref(),
             self.ffprobe.as_os_str(),
         ];
+        args.extend(extra.iter().map(OsStr::new));
         let output = run(&args);
         assert!(
             output.status.success(),
@@ -263,7 +265,7 @@ fn red_then_blue_clip_gives_a_red_and_blue_barcode() {
             "gbrp",
         ],
     );
-    let (output, png) = tools.barcode(&clip, 8, 2);
+    let (output, png) = tools.barcode(&clip, 8, 2, &[]);
 
     let (width, height, pixels) = decode(&png);
     assert_eq!((width, height), (8, 2));
@@ -297,7 +299,7 @@ fn test_pattern_barcode_matches_golden_file() {
             "yuv420p",
         ],
     );
-    let (_, png) = tools.barcode(&clip, 50, 4);
+    let (_, png) = tools.barcode(&clip, 50, 4, &[]);
     let (width, height, pixels) = decode(&png);
     assert_eq!((width, height), (50, 4));
     // 2 s at 25 fps over 50 stripes: one frame per stripe, and the pattern
@@ -305,4 +307,29 @@ fn test_pattern_barcode_matches_golden_file() {
     let first_row = &pixels[..50];
     assert!(first_row.windows(2).any(|pair| pair[0] != pair[1]));
     assert_golden("testsrc2-50x4.png", &png);
+}
+
+#[test]
+fn quiet_hides_progress_but_keeps_the_summary() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "quiet.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    );
+    for flag in ["-q", "--quiet"] {
+        let (output, png) = tools.barcode(&clip, 4, 1, &[flag]);
+        assert_eq!(stderr(&output), "", "{flag}");
+        assert!(stdout(&output).starts_with("Wrote "), "{flag}");
+        let (_, _, pixels) = decode(&png);
+        assert_eq!(pixels, [Srgb8::new(255, 0, 0); 4]);
+    }
 }
