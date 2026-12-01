@@ -101,28 +101,16 @@ fn strip(colours: &[Srgb8], size: Size) -> String {
 /// a turn, clockwise from 12 o'clock, as in the PNG.
 ///
 /// Anti-aliased neighbouring shapes let the background show through a
-/// hairline where they meet. To hide it, every slice also reaches back over
-/// half of the slice before it, which is drawn first (the first slice
-/// reaches under the last, which is drawn over it). Each border is then
-/// drawn once, by the later slice, over solid colour.
+/// hairline where they meet, so every border needs solid colour underneath
+/// (see [`pieces`]).
 fn wheel(colours: &[Srgb8], size: Size, hole: u8) -> String {
     let geometry = Geometry::new(size.width, size.height, hole);
     let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
-    let runs = runs(colours);
-    let count = count_f64(colours.len());
-    let turn = |stripe: usize| count_f64(stripe) / count;
-    if let [(_, _, colour)] = runs.as_slice() {
+    if let [(_, _, colour)] = runs(colours).as_slice() {
         // One colour: a full disc or ring, which a single arc cannot draw.
         let _ = writeln!(svg, "{}", full_ring(&geometry, *colour));
     } else {
-        let lengths: Vec<usize> = runs.iter().map(|&(_, length, _)| length).collect();
-        for (index, &(first, length, colour)) in runs.iter().enumerate() {
-            let before = lengths
-                .get(index.checked_sub(1).unwrap_or(lengths.len() - 1))
-                .copied()
-                .unwrap_or_default();
-            let start = turn(first) - turn(before) / 2.0_f64;
-            let end = turn(first + length);
+        for (start, end, colour) in pieces(colours) {
             let _ = writeln!(
                 svg,
                 "<path d=\"{}\" fill=\"{colour}\"/>",
@@ -132,6 +120,35 @@ fn wheel(colours: &[Srgb8], size: Size, hole: u8) -> String {
     }
     svg.push_str("</svg>\n");
     svg
+}
+
+/// The slices to draw, in order, as (start, end, colour) with start and end
+/// as fractions of a turn (an end may pass 1). Needs at least two runs of
+/// colours.
+///
+/// Each run is drawn from its own start, in order, reaching forward under
+/// half of the next run. The next run is drawn after it and starts exactly
+/// at the border, so each run stays visible exactly over its own slice, and
+/// the border is anti-aliased over the solid colour of the reach. The last
+/// run reaches past 12 o'clock over the first run, so the first run is drawn
+/// once more, exactly, on top; the reach underneath also covers its border
+/// with the second run.
+fn pieces(colours: &[Srgb8]) -> Vec<(f64, f64, Srgb8)> {
+    let runs = runs(colours);
+    let count = count_f64(colours.len());
+    let turn = |stripe: usize| count_f64(stripe) / count;
+    let mut pieces: Vec<(f64, f64, Srgb8)> = runs
+        .iter()
+        .zip(runs.iter().cycle().skip(1))
+        .map(|(&(first, length, colour), &(_, next, _))| {
+            let end = turn(first + length);
+            (turn(first), end + turn(next) / 2.0_f64, colour)
+        })
+        .collect();
+    if let Some(&(first, length, colour)) = runs.first() {
+        pieces.push((turn(first), turn(first + length), colour));
+    }
+    pieces
 }
 
 /// A count as `f64`. Counts are far below 2^52, so this is exact.
@@ -209,6 +226,10 @@ fn full_ring(geometry: &Geometry, colour: Srgb8) -> String {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::default_numeric_fallback,
+    reason = "test values; every number is used as f64 turns or u8 channels"
+)]
 mod tests {
     use super::*;
 
@@ -285,34 +306,121 @@ mod tests {
             lines[0],
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\" viewBox=\"0 0 100 100\">"
         );
-        // Red: 12 to 3 o'clock, reaching back under blue by half of blue's
-        // two quarters, so from 9 o'clock: exactly half a turn.
+        // Red: 12 to 3 o'clock, reaching on under half of green's quarter.
         assert_eq!(
             lines[1],
-            "<path d=\"M0 50 A50 50 0 0 1 100 50 L50 50Z\" fill=\"#ff0000\"/>"
+            "<path d=\"M50 0 A50 50 0 0 1 85.355 85.355 L50 50Z\" fill=\"#ff0000\"/>"
         );
-        // Green: 3 to 6 o'clock, reaching back by half of red's quarter.
+        // Green: 3 to 6 o'clock, reaching on under half of blue's half turn.
         assert_eq!(
             lines[2],
-            "<path d=\"M85.355 14.645 A50 50 0 0 1 50 100 L50 50Z\" fill=\"#00ff00\"/>"
+            "<path d=\"M100 50 A50 50 0 0 1 0 50 L50 50Z\" fill=\"#00ff00\"/>"
         );
-        // Blue: 6 to 12 o'clock, a half turn plus an eighth back.
+        // Blue: 6 to 12 o'clock, reaching past 12 under half of red.
         assert_eq!(
             lines[3],
-            "<path d=\"M85.355 85.355 A50 50 0 1 1 50 0 L50 50Z\" fill=\"#0000ff\"/>"
+            "<path d=\"M50 100 A50 50 0 1 1 85.355 14.645 L50 50Z\" fill=\"#0000ff\"/>"
         );
-        assert_eq!(lines[4], "</svg>");
-        assert_eq!(lines.len(), 5);
+        // Red again, exactly, over blue's reach.
+        assert_eq!(
+            lines[4],
+            "<path d=\"M50 0 A50 50 0 0 1 100 50 L50 50Z\" fill=\"#ff0000\"/>"
+        );
+        assert_eq!(lines[5], "</svg>");
+        assert_eq!(lines.len(), 6);
+    }
+
+    /// The colour seen at `turn` when `pieces` are painted in order: the
+    /// last piece that covers it (pieces may run past a whole turn).
+    fn visible(pieces: &[(f64, f64, Srgb8)], turn: f64) -> Option<Srgb8> {
+        pieces
+            .iter()
+            .rev()
+            .find(|&&(start, end, _)| {
+                [turn - 1.0, turn, turn + 1.0]
+                    .iter()
+                    .any(|&t| start < t && t < end)
+            })
+            .map(|&(_, _, colour)| colour)
+    }
+
+    /// Colour sequences with one, two and many runs, even and uneven.
+    fn sequences() -> Vec<Vec<Srgb8>> {
+        let mut uneven = vec![RED; 9];
+        uneven.push(BLUE);
+        let mixed: Vec<Srgb8> = (0..50_u8)
+            .map(|i| [RED, GREEN, BLUE][usize::from(i / 3 % 3)])
+            .collect();
+        vec![
+            vec![RED, BLUE],
+            vec![RED, GREEN, BLUE, BLUE],
+            vec![BLUE, RED, RED, RED, RED],
+            uneven,
+            mixed,
+        ]
+    }
+
+    #[test]
+    fn every_stripe_is_visible_exactly_over_its_own_slice() {
+        for colours in sequences() {
+            let pieces = pieces(&colours);
+            let n = colours.len();
+            // Sample every slice at many points, avoiding exact borders.
+            let samples = n * 40;
+            for j in 0..samples {
+                let turn = (count_f64(j) + 0.5) / count_f64(samples);
+                let expected = colours[j * n / samples];
+                assert_eq!(
+                    visible(&pieces, turn),
+                    Some(expected),
+                    "{colours:?} at turn {turn}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_border_has_solid_colour_underneath() {
+        // Anti-aliasing a border lets whatever is below show through, so
+        // each border must lie strictly inside a piece drawn before the
+        // top piece there.
+        for colours in sequences() {
+            let pieces = pieces(&colours);
+            let n = count_f64(colours.len());
+            for (first, _, _) in runs(&colours) {
+                let border = count_f64(first) / n;
+                let covered = |&&(start, end, _): &&(f64, f64, Srgb8)| {
+                    [border - 1.0, border, border + 1.0]
+                        .iter()
+                        .any(|&t| start < t && t < end)
+                };
+                let top = pieces
+                    .iter()
+                    .rposition(|&(start, end, _)| {
+                        [border, border + 1.0]
+                            .iter()
+                            .any(|&t| (start - t).abs() < 1e-12 || (end - t).abs() < 1e-12)
+                    })
+                    .unwrap();
+                assert!(
+                    pieces[..top].iter().any(|p| covered(&p)),
+                    "{colours:?}: nothing under the border at {border}"
+                );
+            }
+        }
     }
 
     #[test]
     fn a_holed_wheel_returns_along_the_hole() {
         let svg = draw(&[RED, BLUE], Layout::Wheel { hole: 50 }, screen(100, 100)).unwrap();
-        assert!(
-            svg.contains(
-                "<path d=\"M0 50 A50 50 0 1 1 50 100 L50 75 A25 25 0 1 0 25 50Z\" fill=\"#ff0000\"/>"
-            ),
-            "{svg}"
+        let lines: Vec<&str> = svg.lines().collect();
+        assert_eq!(
+            lines[1..4],
+            [
+                "<path d=\"M50 0 A50 50 0 1 1 0 50 L25 50 A25 25 0 1 0 50 25Z\" fill=\"#ff0000\"/>",
+                "<path d=\"M50 100 A50 50 0 1 1 100 50 L75 50 A25 25 0 1 0 50 75Z\" fill=\"#0000ff\"/>",
+                "<path d=\"M50 0 A50 50 0 0 1 50 100 L50 75 A25 25 0 0 0 50 25Z\" fill=\"#ff0000\"/>",
+            ]
         );
     }
 

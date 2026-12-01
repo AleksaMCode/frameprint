@@ -1,4 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24">
-<path d="M0 12 A12 12 0 1 1 12 24 L12 12Z" fill="#ff0000"/>
-<path d="M24 12 A12 12 0 1 1 12 0 L12 12Z" fill="#0000ff"/>
+<path d="M12 0 A12 12 0 1 1 0 12 L12 12Z" fill="#ff0000"/>
+<path d="M12 24 A12 12 0 1 1 24 12 L12 12Z" fill="#0000ff"/>
+<path d="M12 0 A12 12 0 0 1 12 24 L12 12Z" fill="#ff0000"/>
 </svg>

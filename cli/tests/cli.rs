@@ -785,7 +785,17 @@ fn wheel_png_and_svg_match_golden_files() {
     assert_golden("red-blue-wheel-24.png", &files[0]);
 
     let svg = String::from_utf8(files[1].clone()).unwrap();
-    assert_eq!(svg.matches("<path ").count(), 2, "{svg}");
+    // Red reaches under blue, blue reaches past 12 o'clock under red, and red
+    // is drawn again exactly on top: red is visible on the right half only.
+    let paths: Vec<&str> = svg.lines().filter(|l| l.starts_with("<path ")).collect();
+    assert_eq!(
+        paths,
+        [
+            "<path d=\"M12 0 A12 12 0 1 1 0 12 L12 12Z\" fill=\"#ff0000\"/>",
+            "<path d=\"M12 24 A12 12 0 1 1 24 12 L12 12Z\" fill=\"#0000ff\"/>",
+            "<path d=\"M12 0 A12 12 0 0 1 12 24 L12 12Z\" fill=\"#ff0000\"/>",
+        ]
+    );
     assert_golden("red-blue-wheel-24.svg", &files[1]);
     assert!(
         stdout(&output).contains("(wheel, 24x24, 8 stripes, no crop)"),
