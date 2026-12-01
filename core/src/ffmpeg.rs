@@ -10,6 +10,10 @@
 //!
 //! An explicit path or environment variable is used as given: if nothing is
 //! there, that is an error rather than a silent fallback to another copy.
+//!
+//! The located path is always absolute. A bare name such as `ffmpeg` would
+//! make [`std::process::Command`] search `PATH` and possibly run a different
+//! copy than the one that was found.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -153,7 +157,8 @@ impl Search {
         }
     }
 
-    /// Finds `tool`, following the order described in the module docs.
+    /// Finds `tool`, following the order described in the module docs, and
+    /// returns its absolute path.
     ///
     /// # Errors
     ///
@@ -184,23 +189,30 @@ impl Search {
             }
         }
 
-        match searched.iter().find(|candidate| candidate.is_file()) {
-            Some(found) => Ok(found.clone()),
+        match searched
+            .iter()
+            .find_map(|candidate| absolute_file(candidate))
+        {
+            Some(found) => Ok(found),
             None => Err(Error::NotFound { tool, searched }),
         }
     }
 }
 
 fn configured(tool: Tool, path: &Path, origin: String) -> Result<PathBuf, Error> {
-    if path.is_file() {
-        Ok(path.to_path_buf())
-    } else {
-        Err(Error::MissingConfigured {
-            tool,
-            path: path.to_path_buf(),
-            origin,
-        })
-    }
+    absolute_file(path).ok_or_else(|| Error::MissingConfigured {
+        tool,
+        path: path.to_path_buf(),
+        origin,
+    })
+}
+
+/// The absolute form of `path` if it is an existing file. Relative paths are
+/// resolved against the current directory.
+fn absolute_file(path: &Path) -> Option<PathBuf> {
+    std::path::absolute(path)
+        .ok()
+        .filter(|absolute| absolute.is_file())
 }
 
 /// Version and build configuration reported by `<tool> -version`.
@@ -356,6 +368,80 @@ libavutil      60. 26.100 / 60. 26.100
             }
             other => panic!("unexpected {other:?}"),
         }
+    }
+
+    /// `Cargo.toml` is a bare relative name that exists in the current
+    /// directory: cargo runs tests from the package folder.
+    fn relative_existing_file() -> (PathBuf, PathBuf) {
+        let relative = PathBuf::from("Cargo.toml");
+        let expected = Path::new(env!("CARGO_MANIFEST_DIR")).join(&relative);
+        assert!(relative.is_file(), "tests must run from the package folder");
+        (relative, expected)
+    }
+
+    fn assert_same_file(found: &Path, expected: &Path) {
+        assert!(found.is_absolute(), "{found:?} is not absolute");
+        assert_eq!(
+            fs::canonicalize(found).unwrap(),
+            fs::canonicalize(expected).unwrap()
+        );
+    }
+
+    #[test]
+    fn relative_explicit_path_is_returned_absolute() {
+        let (relative, expected) = relative_existing_file();
+        let search = Search {
+            explicit: Some(relative),
+            ..Search::default()
+        };
+        assert_same_file(&search.locate(Tool::Ffmpeg).unwrap(), &expected);
+    }
+
+    #[test]
+    fn relative_env_var_path_is_returned_absolute() {
+        let (relative, expected) = relative_existing_file();
+        let search = Search {
+            env_value: Some(relative.into_os_string()),
+            ..Search::default()
+        };
+        assert_same_file(&search.locate(Tool::Ffprobe).unwrap(), &expected);
+    }
+
+    #[test]
+    fn relative_missing_path_is_still_an_error_and_keeps_the_given_path() {
+        let search = Search {
+            explicit: Some(PathBuf::from("no-such-ffmpeg")),
+            ..Search::default()
+        };
+        match search.locate(Tool::Ffmpeg) {
+            Err(Error::MissingConfigured { path, .. }) => {
+                assert_eq!(path, PathBuf::from("no-such-ffmpeg"));
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn empty_explicit_path_is_an_error() {
+        let search = Search {
+            explicit: Some(PathBuf::new()),
+            ..Search::default()
+        };
+        assert!(matches!(
+            search.locate(Tool::Ffmpeg),
+            Err(Error::MissingConfigured { .. })
+        ));
+    }
+
+    #[test]
+    fn found_paths_are_absolute() {
+        let dir = TempDir::new().unwrap();
+        touch(&dir.path().join(Tool::Ffmpeg.file_name(TARGET_TRIPLE)));
+        let search = Search {
+            exe_dir: Some(dir.path().to_path_buf()),
+            ..Search::default()
+        };
+        assert!(search.locate(Tool::Ffmpeg).unwrap().is_absolute());
     }
 
     #[test]

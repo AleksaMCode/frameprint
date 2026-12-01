@@ -49,6 +49,11 @@ fn sidecars_are_found_next_to_the_program() {
             exe_dir: path.parent().map(PathBuf::from),
             ..Search::default()
         };
-        assert_eq!(search.locate(tool).unwrap(), path);
+        let found = search.locate(tool).unwrap();
+        assert!(found.is_absolute(), "{found:?}");
+        assert_eq!(
+            std::fs::canonicalize(found).unwrap(),
+            std::fs::canonicalize(&path).unwrap()
+        );
     }
 }
