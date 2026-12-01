@@ -16,6 +16,7 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   MIN_LINE_COVERAGE: 80
+  FRAMEPRINT_REQUIRE_FFMPEG: "1"
 
 jobs:
   coverage:
@@ -48,6 +49,15 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           cache-bin: "false"
+
+      - name: Cache FFmpeg
+        uses: actions/cache@v6
+        with:
+          path: app/src-tauri/binaries
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/ffmpeg.toml') }}
+
+      - name: Fetch FFmpeg
+        run: make fetch-ffmpeg
 
       - name: Run tests with coverage
         run: make coverage

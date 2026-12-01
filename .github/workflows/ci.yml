@@ -11,6 +11,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Tests that use the FFmpeg sidecars fail instead of skipping when they are missing.
+  FRAMEPRINT_REQUIRE_FFMPEG: "1"
 
 jobs:
   check:
@@ -29,6 +31,17 @@ jobs:
         run: rustup show active-toolchain || rustup toolchain install
 
       - uses: Swatinem/rust-cache@v2
+
+      # The FFmpeg download is large, so keep the installed sidecars until the
+      # pinned build changes.
+      - name: Cache FFmpeg
+        uses: actions/cache@v6
+        with:
+          path: app/src-tauri/binaries
+          key: ffmpeg-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('xtask/ffmpeg.toml') }}
+
+      - name: Fetch FFmpeg
+        run: cargo xtask fetch-ffmpeg
 
       - name: Format
         run: cargo fmt --all --check

@@ -2,7 +2,7 @@
 # this file tunes how they behave.
 
 # Words that are fine in doc comments without backticks. ".." keeps clippy's defaults.
-doc-valid-idents = ["FFmpeg", "Oklab", "AppImage", ".."]
+doc-valid-idents = ["FFmpeg", "Oklab", "AppImage", "BtbN", ".."]
 
 # Tests may unwrap, expect, panic and use dbg!.
 allow-unwrap-in-tests = true

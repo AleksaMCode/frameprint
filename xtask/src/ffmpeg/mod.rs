@@ -1,0 +1,440 @@
+//! `cargo xtask fetch-ffmpeg`: installs the pinned FFmpeg build for this
+//! machine as Tauri sidecars in `app/src-tauri/binaries/`.
+//!
+//! Steps: skip if the stamp file says this exact build is already installed;
+//! otherwise download the archive, check its SHA-256, extract `ffmpeg` and
+//! `ffprobe` under their sidecar names, and write the stamp. Finally both
+//! executables are run once to confirm they work and are LGPL builds.
+
+pub mod archive;
+pub mod checksum;
+pub mod pins;
+
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail};
+use frameprint_core::ffmpeg::{self as core_ffmpeg, TARGET_TRIPLE, Tool};
+
+use archive::Wanted;
+use pins::{Build, Pins};
+
+/// Pins file, relative to the workspace root.
+pub const PINS_FILE: &[&str] = &["xtask", "ffmpeg.toml"];
+/// Sidecar folder, relative to the workspace root.
+pub const BINARIES_DIR: &[&str] = &["app", "src-tauri", "binaries"];
+/// Downloads larger than this are cut off (the checksum then fails).
+const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Opens a URL for reading.
+pub type Opener<'a> = dyn FnMut(&str) -> Result<Box<dyn Read>> + 'a;
+
+/// What [`install`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    /// The pinned build was already installed; nothing was downloaded.
+    UpToDate,
+    /// The pinned build was downloaded and installed.
+    Installed,
+}
+
+/// Runs the whole task for the machine xtask was built for.
+pub fn run(root: &Path) -> Result<()> {
+    let pins = Pins::load(&under(root, PINS_FILE))?;
+    let build = pins.for_triple(TARGET_TRIPLE)?;
+    let dest = under(root, BINARIES_DIR);
+    let outcome = install(&pins, build, &dest, &mut download)?;
+
+    for tool in Tool::ALL {
+        let path = sidecar_path(&dest, tool, &build.triple);
+        let info = core_ffmpeg::build_info(tool, &path)?;
+        if !info.is_lgpl() {
+            let _ = fs::remove_file(stamp_path(&dest, &build.triple));
+            bail!(
+                "{} is not an LGPL build (configured with --enable-gpl or --enable-nonfree)",
+                path.display()
+            );
+        }
+        println!("{tool} {} works: {}", info.version, path.display());
+    }
+    match outcome {
+        Outcome::UpToDate => println!(
+            "FFmpeg {} for {} is already up to date",
+            pins.version, build.triple
+        ),
+        Outcome::Installed => println!("Installed FFmpeg {} for {}", pins.version, build.triple),
+    }
+    Ok(())
+}
+
+/// Installs `build` into `dest` unless it is already there, using `open` to
+/// download the archive.
+pub fn install(pins: &Pins, build: &Build, dest: &Path, open: &mut Opener<'_>) -> Result<Outcome> {
+    let stamp = stamp_path(dest, &build.triple);
+    let wanted: Vec<Wanted> = Tool::ALL
+        .iter()
+        .map(|&tool| Wanted {
+            file_name: tool.file_name(&build.triple),
+            dest: sidecar_path(dest, tool, &build.triple),
+        })
+        .collect();
+    if is_up_to_date(&stamp, &build.sha256, &wanted) {
+        return Ok(Outcome::UpToDate);
+    }
+
+    // Remove the old stamp first: if anything below fails, the next run must
+    // not think the half-finished install is complete.
+    if stamp.exists() {
+        fs::remove_file(&stamp).with_context(|| format!("could not remove {}", stamp.display()))?;
+    }
+    let download_dir = dest.join(".download");
+    fs::create_dir_all(&download_dir)
+        .with_context(|| format!("could not create {}", download_dir.display()))?;
+
+    let result = download_and_extract(pins, build, &download_dir, &wanted, open);
+    // Best effort: the archive is no longer needed whether or not this worked.
+    let _ = fs::remove_dir_all(&download_dir);
+    result?;
+
+    fs::write(&stamp, format!("{}\n", build.sha256))
+        .with_context(|| format!("could not write {}", stamp.display()))?;
+    Ok(Outcome::Installed)
+}
+
+fn download_and_extract(
+    pins: &Pins,
+    build: &Build,
+    download_dir: &Path,
+    wanted: &[Wanted],
+    open: &mut Opener<'_>,
+) -> Result<()> {
+    let url = pins.url(build);
+    println!("Downloading {url}");
+    let archive_path = download_dir.join(&build.asset);
+    let reader = open(&url)?;
+    checksum::save_verified(
+        reader.take(MAX_DOWNLOAD_BYTES),
+        &archive_path,
+        &build.sha256,
+    )?;
+    println!("Checksum OK, extracting");
+    archive::extract(&archive_path, build.kind(), wanted)
+}
+
+/// `root` joined with each part, so separators match the platform.
+pub fn under(root: &Path, parts: &[&str]) -> PathBuf {
+    parts
+        .iter()
+        .fold(root.to_path_buf(), |path, part| path.join(part))
+}
+
+fn stamp_path(dest: &Path, triple: &str) -> PathBuf {
+    dest.join(format!(".ffmpeg-{triple}.sha256"))
+}
+
+fn sidecar_path(dest: &Path, tool: Tool, triple: &str) -> PathBuf {
+    dest.join(tool.sidecar_file_name(triple))
+}
+
+fn is_up_to_date(stamp: &Path, sha256: &str, wanted: &[Wanted]) -> bool {
+    fs::read_to_string(stamp).is_ok_and(|content| content.trim() == sha256)
+        && wanted.iter().all(|w| w.dest.is_file())
+}
+
+/// Opens `url` over HTTPS and reports progress on stderr.
+fn download(url: &str) -> Result<Box<dyn Read>> {
+    let response = ureq::get(url)
+        .call()
+        .with_context(|| format!("could not download {url}"))?;
+    let total = response
+        .headers()
+        .get("content-length")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok());
+    Ok(Box::new(Progress::new(
+        response.into_body().into_reader(),
+        total,
+    )))
+}
+
+/// Wraps a reader and prints every 10% of `total` bytes read.
+struct Progress<R> {
+    inner: R,
+    total: Option<u64>,
+    done: u64,
+    shown: u64,
+}
+
+impl<R> Progress<R> {
+    fn new(inner: R, total: Option<u64>) -> Self {
+        Self {
+            inner,
+            total,
+            done: 0,
+            shown: 0,
+        }
+    }
+}
+
+/// Which 10% step `done` of `total` has reached (0 to 10).
+fn tenths(done: u64, total: u64) -> u64 {
+    done.saturating_mul(10)
+        .checked_div(total)
+        .map_or(10, |step| step.min(10))
+}
+
+impl<R: Read> Read for Progress<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.done = self
+            .done
+            .saturating_add(u64::try_from(read).unwrap_or(u64::MAX));
+        if let Some(total) = self.total {
+            let step = tenths(self.done, total);
+            if step > self.shown {
+                self.shown = step;
+                eprintln!("  {}%", step * 10);
+            }
+        }
+        Ok(read)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::archive::tests::{make_tar_xz, make_zip};
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::io::Cursor;
+    use tempfile::TempDir;
+
+    /// A fake release: an archive file plus pins that point at it.
+    struct Fixture {
+        _dir: TempDir,
+        dest: PathBuf,
+        archive: Vec<u8>,
+        pins: Pins,
+    }
+
+    fn fixture(triple: &str) -> Fixture {
+        let dir = TempDir::new().unwrap();
+        let windows = triple.contains("windows");
+        let (asset, exe) = if windows {
+            ("ffmpeg-test.zip", ".exe")
+        } else {
+            ("ffmpeg-test.tar.xz", "")
+        };
+        let archive_path = dir.path().join(asset);
+        let ffmpeg = format!("ffmpeg-test/bin/ffmpeg{exe}");
+        let ffprobe = format!("ffmpeg-test/bin/ffprobe{exe}");
+        let entries: &[(&str, &[u8])] = &[(&ffmpeg, b"FFMPEG"), (&ffprobe, b"FFPROBE")];
+        if windows {
+            make_zip(&archive_path, entries);
+        } else {
+            make_tar_xz(&archive_path, entries);
+        }
+        let archive = fs::read(&archive_path).unwrap();
+        let sha = hex::encode(Sha256::digest(&archive));
+        let pins = Pins::parse(&format!(
+            "release = \"r\"\nversion = \"v\"\n[[target]]\ntriple = \"{triple}\"\nasset = \"{asset}\"\nsha256 = \"{sha}\"\n"
+        ))
+        .unwrap();
+        Fixture {
+            dest: dir.path().join("binaries"),
+            _dir: dir,
+            archive,
+            pins,
+        }
+    }
+
+    /// An opener that serves `data` and counts how often it was called.
+    fn serve(
+        data: Vec<u8>,
+        calls: &mut Vec<String>,
+    ) -> impl FnMut(&str) -> Result<Box<dyn Read>> + '_ {
+        move |url| {
+            calls.push(url.to_owned());
+            Ok(Box::new(Cursor::new(data.clone())))
+        }
+    }
+
+    fn check_install(triple: &str, exe: &str) {
+        let fx = fixture(triple);
+        let build = &fx.pins.targets[0];
+        let mut calls = Vec::new();
+        let outcome = install(
+            &fx.pins,
+            build,
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+        assert_eq!(outcome, Outcome::Installed);
+        assert_eq!(
+            calls,
+            [format!(
+                "https://github.com/BtbN/FFmpeg-Builds/releases/download/r/{}",
+                build.asset
+            )]
+        );
+        assert_eq!(
+            fs::read(fx.dest.join(format!("ffmpeg-{triple}{exe}"))).unwrap(),
+            b"FFMPEG"
+        );
+        assert_eq!(
+            fs::read(fx.dest.join(format!("ffprobe-{triple}{exe}"))).unwrap(),
+            b"FFPROBE"
+        );
+        assert_eq!(
+            fs::read_to_string(fx.dest.join(format!(".ffmpeg-{triple}.sha256"))).unwrap(),
+            format!("{}\n", build.sha256)
+        );
+        assert!(!fx.dest.join(".download").exists());
+    }
+
+    #[test]
+    fn installs_windows_build_from_zip() {
+        check_install("x86_64-pc-windows-msvc", ".exe");
+    }
+
+    #[test]
+    fn installs_linux_build_from_tar_xz() {
+        check_install("x86_64-unknown-linux-gnu", "");
+    }
+
+    #[test]
+    fn second_run_downloads_nothing() {
+        let fx = fixture("x86_64-unknown-linux-gnu");
+        let build = &fx.pins.targets[0];
+        let mut calls = Vec::new();
+        install(
+            &fx.pins,
+            build,
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+        let outcome = install(
+            &fx.pins,
+            build,
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+        assert_eq!(outcome, Outcome::UpToDate);
+        assert_eq!(calls.len(), 1);
+    }
+
+    #[test]
+    fn reinstalls_when_a_binary_is_missing_or_the_pin_changes() {
+        let fx = fixture("x86_64-unknown-linux-gnu");
+        let build = &fx.pins.targets[0];
+        let mut calls = Vec::new();
+        install(
+            &fx.pins,
+            build,
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+
+        fs::remove_file(fx.dest.join("ffprobe-x86_64-unknown-linux-gnu")).unwrap();
+        let outcome = install(
+            &fx.pins,
+            build,
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+        assert_eq!(outcome, Outcome::Installed);
+
+        fs::write(
+            fx.dest.join(".ffmpeg-x86_64-unknown-linux-gnu.sha256"),
+            "old\n",
+        )
+        .unwrap();
+        let outcome = install(
+            &fx.pins,
+            build,
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+        assert_eq!(outcome, Outcome::Installed);
+        assert_eq!(calls.len(), 3);
+    }
+
+    #[test]
+    fn checksum_mismatch_installs_nothing() {
+        let fx = fixture("x86_64-unknown-linux-gnu");
+        let build = &fx.pins.targets[0];
+        let mut tampered = fx.archive.clone();
+        if let Some(last) = tampered.last_mut() {
+            *last ^= 0xFF;
+        }
+        let mut calls = Vec::new();
+        let err = install(&fx.pins, build, &fx.dest, &mut serve(tampered, &mut calls)).unwrap_err();
+        assert!(format!("{err:#}").contains("checksum mismatch"), "{err:#}");
+        assert!(!fx.dest.join("ffmpeg-x86_64-unknown-linux-gnu").exists());
+        assert!(
+            !fx.dest
+                .join(".ffmpeg-x86_64-unknown-linux-gnu.sha256")
+                .exists()
+        );
+        assert!(!fx.dest.join(".download").exists());
+    }
+
+    #[test]
+    fn failed_reinstall_removes_the_old_stamp() {
+        let fx = fixture("x86_64-unknown-linux-gnu");
+        let build = &fx.pins.targets[0];
+        let stamp = fx.dest.join(".ffmpeg-x86_64-unknown-linux-gnu.sha256");
+        fs::create_dir_all(&fx.dest).unwrap();
+        fs::write(&stamp, "old\n").unwrap();
+        let mut failing = |_: &str| -> Result<Box<dyn Read>> { bail!("offline") };
+        let err = install(&fx.pins, build, &fx.dest, &mut failing).unwrap_err();
+        assert_eq!(format!("{err:#}"), "offline");
+        assert!(!stamp.exists());
+    }
+
+    #[test]
+    fn under_joins_each_part() {
+        let root = Path::new("root");
+        assert_eq!(
+            under(root, BINARIES_DIR),
+            root.join("app").join("src-tauri").join("binaries")
+        );
+        assert_eq!(under(root, &[]), root);
+    }
+
+    #[test]
+    fn progress_steps() {
+        assert_eq!(tenths(0, 100), 0);
+        assert_eq!(tenths(9, 100), 0);
+        assert_eq!(tenths(10, 100), 1);
+        assert_eq!(tenths(100, 100), 10);
+        assert_eq!(tenths(250, 100), 10);
+        assert_eq!(tenths(5, 0), 10);
+        assert_eq!(tenths(u64::MAX, 10), 10);
+    }
+
+    #[test]
+    fn progress_reader_passes_data_through() {
+        for total in [Some(1000), None] {
+            let data = vec![3_u8; 1000];
+            let mut reader = Progress::new(Cursor::new(data.clone()), total);
+            let mut out = Vec::new();
+            let mut chunk = [0_u8; 64];
+            loop {
+                let n = reader.read(&mut chunk).unwrap();
+                if n == 0 {
+                    break;
+                }
+                out.extend_from_slice(&chunk[..n]);
+            }
+            assert_eq!(out, data);
+            assert_eq!(reader.shown, if total.is_some() { 10 } else { 0 });
+        }
+    }
+}
