@@ -25,6 +25,8 @@ jobs:
         os: [windows-2025, ubuntu-26.04]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       # Installs the toolchain pinned in rust-toolchain.toml.
       - name: Install Rust
