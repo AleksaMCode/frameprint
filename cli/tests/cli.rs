@@ -89,6 +89,30 @@ fn unknown_argument_is_a_usage_error() {
 }
 
 #[test]
+fn too_large_an_image_is_a_usage_error_before_any_decoding() {
+    // The input does not exist and no ffmpeg is given: if the size were only
+    // checked after decoding, this would fail later with code 1 instead.
+    let dir = TempDir::new().unwrap();
+    let output = run(&[
+        dir.path().join("missing.mkv").into_os_string(),
+        OsString::from("-o"),
+        dir.path().join("out.png").into_os_string(),
+        OsString::from("--width"),
+        OsString::from("20000"),
+        OsString::from("--height"),
+        OsString::from("6000"),
+        OsString::from("--ffmpeg"),
+        dir.path().join("no-ffmpeg").into_os_string(),
+    ]);
+    assert_eq!(output.status.code(), Some(2_i32));
+    let err = stderr(&output);
+    assert!(err.contains("20000×6000"), "{err}");
+    assert!(err.contains("at most 100000000 pixels"), "{err}");
+    assert!(err.contains("Usage: frameprint-cli"), "{err}");
+    assert!(!dir.path().join("out.png").exists());
+}
+
+#[test]
 fn non_unicode_paths_are_handled_without_a_panic() {
     let dir = TempDir::new().unwrap();
     let mut input = dir.path().as_os_str().to_owned();

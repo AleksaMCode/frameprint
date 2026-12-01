@@ -1,11 +1,13 @@
 //! `frameprint-cli`: turns a video into a movie barcode PNG.
 
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use clap::Parser;
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
 use frameprint_core::barcode::{self, Tools};
 use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::render;
@@ -55,8 +57,32 @@ fn side() -> clap::builder::RangedI64ValueParser<u32> {
     clap::value_parser!(u32).range(1..=i64::from(render::MAX_SIDE))
 }
 
+/// Parses the command line and checks values that clap cannot check one by
+/// one, such as the total image size, so a bad combination is a usage error
+/// reported before any video is read.
+///
+/// # Errors
+///
+/// The clap error to print, including `--help` and `--version` output.
+fn parse_args(
+    args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
+) -> Result<Args, clap::Error> {
+    let parsed = Args::try_parse_from(args)?;
+    render::check_size(parsed.width, parsed.height)
+        .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
+    Ok(parsed)
+}
+
 fn main() -> ExitCode {
-    let args = Args::parse();
+    let args = match parse_args(std::env::args_os()) {
+        Ok(args) => args,
+        Err(err) => {
+            // Help and version go to stdout with code 0, errors to stderr
+            // with code 2.
+            let _ = err.print();
+            return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
+        }
+    };
     match run(&args, &mut std::io::stderr()) {
         Ok(summary) => {
             println!("{summary}");
@@ -114,10 +140,9 @@ fn tenths(progress: Progress) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::ffi::OsString;
 
     fn parse(args: &[&str]) -> Result<Args, clap::Error> {
-        Args::try_parse_from(std::iter::once("frameprint-cli").chain(args.iter().copied()))
+        parse_args(std::iter::once("frameprint-cli").chain(args.iter().copied()))
     }
 
     #[test]
@@ -177,6 +202,29 @@ mod tests {
         assert!(parse(&["f", "-o", "o", "--width", "32768"]).is_ok());
     }
 
+    #[test]
+    fn total_size_is_checked_right_after_parsing() {
+        let err = parse(&["f", "-o", "o", "--width", "20000", "--height", "6000"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+        assert_eq!(err.exit_code(), 2_i32);
+        let message = err.to_string();
+        assert!(message.contains("20000×6000"), "{message}");
+        assert!(message.contains("at most 100000000 pixels"), "{message}");
+
+        // Exactly at the limit is fine; one row more is not.
+        assert!(parse(&["f", "-o", "o", "--width", "10000", "--height", "10000"]).is_ok());
+        assert!(parse(&["f", "-o", "o", "--width", "32768", "--height", "3051"]).is_ok());
+        assert!(parse(&["f", "-o", "o", "--width", "32768", "--height", "3052"]).is_err());
+    }
+
+    #[test]
+    fn help_and_version_are_not_failures() {
+        for flag in ["--help", "--version"] {
+            let err = parse(&[flag]).unwrap_err();
+            assert_eq!(err.exit_code(), 0_i32, "{flag}");
+        }
+    }
+
     /// "a" followed by a byte sequence that is not valid Unicode on this OS.
     #[cfg(unix)]
     fn invalid_unicode() -> OsString {
@@ -193,7 +241,7 @@ mod tests {
 
     #[test]
     fn paths_need_not_be_unicode() {
-        let args = Args::try_parse_from([
+        let args = parse_args([
             OsString::from("frameprint-cli"),
             invalid_unicode(),
             OsString::from("-o"),
@@ -205,7 +253,7 @@ mod tests {
 
     #[test]
     fn non_unicode_option_values_are_an_error_not_a_panic() {
-        let result = Args::try_parse_from([
+        let result = parse_args([
             OsString::from("frameprint-cli"),
             OsString::from("film.mkv"),
             OsString::from("-o"),

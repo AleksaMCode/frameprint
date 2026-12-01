@@ -134,6 +134,17 @@ impl RgbImage {
     }
 }
 
+/// Checks that a `width` × `height` image can be drawn: each side 1 to
+/// [`MAX_SIDE`] and at most [`MAX_PIXELS`] in total. Callers can check this
+/// before doing any expensive work.
+///
+/// # Errors
+///
+/// [`Error::InvalidSize`] explaining which limit is broken.
+pub fn check_size(width: u32, height: u32) -> Result<(), Error> {
+    checked_bytes(width, height).map(|_| ())
+}
+
 /// Checks an image size against [`MAX_SIDE`] and [`MAX_PIXELS`] and returns
 /// its byte length.
 fn checked_bytes(width: u32, height: u32) -> Result<usize, Error> {
@@ -266,6 +277,21 @@ mod tests {
             assert!(err.to_string().contains(reason), "{err}");
         }
         assert!(strip(&[RED], 10_000, 10_000).is_ok());
+    }
+
+    #[test]
+    fn check_size_accepts_the_exact_pixel_limit() {
+        assert!(check_size(1, 1).is_ok());
+        assert!(check_size(10_000, 10_000).is_ok());
+        assert!(check_size(MAX_SIDE, 3051).is_ok()); // 99,975,168 pixels
+        let err = check_size(MAX_SIDE, 3052).unwrap_err(); // 100,007,936
+        assert_eq!(
+            err.to_string(),
+            "invalid image size 32768×3052: at most 100000000 pixels"
+        );
+        assert!(check_size(20_000, 6_000).is_err());
+        assert!(check_size(0, 1).is_err());
+        assert!(check_size(1, MAX_SIDE + 1).is_err());
     }
 
     #[test]
