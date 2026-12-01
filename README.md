@@ -1,9 +1,4 @@
-<a href="https://github.com/AleksaMCode/frameprint" target="_blank">
-   <img width="150" align="right" src="./resources/icon.svg"></img>
-</a>
-
-
-# Frameprint
+# <img src="./resources/icon.svg" alt="Frameprint logo" width="150" align="right"> Frameprint
 
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
