@@ -1,0 +1,31 @@
+CARGO ?= cargo
+ARGS ?=
+# Bump to the latest release when updating tools (the CI cache key follows this file).
+LLVM_COV_VERSION ?= 0.9.2
+
+.PHONY: build run test fmt fmt-check lint coverage-tools coverage
+
+build: ## Build the workspace
+	$(CARGO) build --workspace
+
+run: ## Run frameprint-cli, pass arguments with ARGS="..."
+	$(CARGO) run --package frameprint-cli -- $(ARGS)
+
+test: ## Run all tests
+	$(CARGO) test --workspace
+
+fmt: ## Format all code with rustfmt
+	$(CARGO) fmt --all
+
+fmt-check: ## Check formatting without changing files
+	$(CARGO) fmt --all --check
+
+lint: ## Run clippy, warnings are errors
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+coverage-tools: ## Install cargo-llvm-cov locally (needed once for `make coverage`)
+	rustup component add llvm-tools-preview
+	$(CARGO) install cargo-llvm-cov --version $(LLVM_COV_VERSION) --locked
+
+coverage: ## Run the tests with coverage and print the percentages
+	$(CARGO) llvm-cov --workspace --locked
