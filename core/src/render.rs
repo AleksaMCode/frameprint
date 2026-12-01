@@ -10,6 +10,12 @@ pub const MAX_SIDE: u32 = 32_768;
 /// Largest accepted image area, in pixels (about 300 MB of RGB data).
 pub const MAX_PIXELS: u64 = 100_000_000;
 
+/// Temporary files are named `.frameprint-<random>.part`. The name is short
+/// and fixed rather than based on the output's name, so any output name the
+/// filesystem accepts (up to 255 bytes on most) still leaves room for it.
+const TEMP_PREFIX: &str = ".frameprint-";
+const TEMP_SUFFIX: &str = ".part";
+
 /// Errors from drawing or saving an image.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -120,15 +126,11 @@ impl RgbImage {
             path: path.to_path_buf(),
             source,
         };
-        let folder = folder_of(path);
-        let mut prefix = std::ffi::OsString::from(".");
-        prefix.push(path.file_name().unwrap_or_else(|| "barcode".as_ref()));
-        prefix.push(".");
         // Dropping `temp` on any early return deletes it, and only it.
         let mut temp = tempfile::Builder::new()
-            .prefix(&prefix)
-            .suffix(".part")
-            .tempfile_in(folder)
+            .prefix(TEMP_PREFIX)
+            .suffix(TEMP_SUFFIX)
+            .tempfile_in(folder_of(path))
             .map_err(write_error)?;
         {
             let mut writer = BufWriter::new(temp.as_file_mut());
@@ -136,7 +138,22 @@ impl RgbImage {
             writer.flush().map_err(write_error)?;
         }
         temp.as_file().sync_all().map_err(write_error)?;
-        temp.persist(path).map_err(|err| write_error(err.error))?;
+
+        // Close the file and mark it as a normal file (on Windows, tempfile
+        // creates it with the "temporary" attribute). If this fails, the
+        // returned error still owns the temporary path and deletes it.
+        let kept = temp
+            .into_temp_path()
+            .keep()
+            .map_err(|err| write_error(err.error))?;
+        // `std::fs::rename` rather than tempfile's `persist`: it replaces an
+        // existing file atomically on both platforms and also handles paths
+        // longer than Windows' traditional 260-character limit.
+        if let Err(source) = std::fs::rename(&kept, path) {
+            // Best effort: the rename error below matters more.
+            let _ = std::fs::remove_file(&kept);
+            return Err(write_error(source));
+        }
         Ok(())
     }
 }
@@ -381,6 +398,54 @@ mod tests {
         assert!(path.is_dir());
         assert_eq!(fs::read(&sibling).unwrap(), b"keep me");
         assert_eq!(files_in(dir.path()), ["barcode.png", "barcode.png.part"]);
+    }
+
+    #[test]
+    fn a_long_output_name_still_leaves_room_for_the_temporary_file() {
+        // 248 bytes is a valid name almost everywhere (the usual limit is
+        // 255); a temporary name built from it would not be.
+        let dir = TempDir::new().unwrap();
+        let name = format!("{}.png", "a".repeat(244));
+        assert_eq!(name.len(), 248);
+        let path = dir.path().join(&name);
+        let image = strip(&[RED, BLUE], 4, 2).unwrap();
+        image.save_png(&path).unwrap();
+        assert_eq!(decode(&fs::read(&path).unwrap()).2, image.as_bytes());
+        assert_eq!(files_in(dir.path()), [name]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn saved_png_is_a_normal_file_on_windows() {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_TEMPORARY: u32 = 0x100;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("barcode.png");
+        strip(&[RED], 2, 1).unwrap().save_png(&path).unwrap();
+        let attributes = fs::metadata(&path).unwrap().file_attributes();
+        assert_eq!(attributes & FILE_ATTRIBUTE_TEMPORARY, 0, "{attributes:#x}");
+    }
+
+    #[test]
+    fn temporary_names_are_short_and_hidden() {
+        let dir = TempDir::new().unwrap();
+        let temp = tempfile::Builder::new()
+            .prefix(TEMP_PREFIX)
+            .suffix(TEMP_SUFFIX)
+            .tempfile_in(dir.path())
+            .unwrap();
+        let name = temp
+            .path()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        assert!(name.starts_with(".frameprint-"), "{name}");
+        assert_eq!(
+            Path::new(&name).extension().and_then(|e| e.to_str()),
+            Some("part")
+        );
+        assert!(name.len() <= 32, "{name}");
     }
 
     #[test]
