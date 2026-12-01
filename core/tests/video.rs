@@ -212,6 +212,82 @@ fn crop_removes_letterbox_bars() {
     }
 }
 
+/// True if every channel differs by at most `tolerance`.
+fn near(a: Srgb8, b: Srgb8, tolerance: u8) -> bool {
+    a.r.abs_diff(b.r) <= tolerance
+        && a.g.abs_diff(b.g) <= tolerance
+        && a.b.abs_diff(b.b) <= tolerance
+}
+
+#[test]
+fn crop_at_an_odd_row_is_exact_on_subsampled_video() {
+    let Some(tools) = tools() else { return };
+    // 4:2:0 video: chroma is stored for pairs of rows, so FFmpeg's default
+    // crop would round row 15 down to row 14 and keep a bar row.
+    let clip = tools.make_clip(
+        "letterbox-420.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x60:r=24:d=0.5,format=gbrp,pad=160:90:0:15:black,format=yuv420p",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let source = &tools.frames(&request(&clip, &info, 160, 90))[0];
+    let cropped_request = FrameRequest {
+        crop: Some(Crop {
+            width: 160,
+            height: 60,
+            x: 0,
+            y: 15,
+        }),
+        ..request(&clip, &info, 160, 60)
+    };
+    let cropped = &tools.frames(&cropped_request)[0];
+
+    let row = |frame: &Frame, y: u32| -> Vec<Srgb8> { frame.row(y).unwrap().collect() };
+    let red_gap = |a: Srgb8, b: Srgb8| a.r.abs_diff(b.r);
+
+    // At the edges, 4:2:0 chroma is shared by row pairs, so an odd crop cannot
+    // reproduce the edge row exactly. What matters is which source row the
+    // crop starts and ends on: the edge rows must be closer to source rows 15
+    // and 74 than to the bar rows 14 and 75 (a crop rounded to row 14 would
+    // match row 14 exactly).
+    let (first, last) = (row(cropped, 0)[0], row(cropped, 59)[0]);
+    assert!(red_gap(row(source, 14)[0], row(source, 15)[0]) > 20);
+    assert!(
+        red_gap(first, row(source, 15)[0]) < red_gap(first, row(source, 14)[0]),
+        "cropped row 0 is {first}: nearer the bar row 14 ({}) than row 15 ({})",
+        row(source, 14)[0],
+        row(source, 15)[0]
+    );
+    assert!(
+        red_gap(last, row(source, 74)[0]) < red_gap(last, row(source, 75)[0]),
+        "cropped row 59 is {last}: nearer the bar row 75 ({}) than row 74 ({})",
+        row(source, 75)[0],
+        row(source, 74)[0]
+    );
+    // Away from the edges (where the shifted chroma pairing reaches two rows
+    // in) every row matches its source row, within 4:2:0 rounding.
+    for cropped_y in 3..=56 {
+        for (got, want) in row(cropped, cropped_y)
+            .into_iter()
+            .zip(row(source, cropped_y + 15))
+        {
+            assert!(
+                near(got, want, 4),
+                "cropped row {cropped_y} is {got}, source row {} is {want}",
+                cropped_y + 15
+            );
+        }
+    }
+}
+
 #[test]
 fn reads_a_lossy_mp4_at_ntsc_frame_rate() {
     let Some(tools) = tools() else { return };

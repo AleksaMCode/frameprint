@@ -65,6 +65,10 @@ impl FrameRequest {
     /// are never scaled), then the crop, then scaling to the output size and
     /// converting to RGB in one step. Scaling uses area averaging and bit-exact
     /// arithmetic, so every CPU produces the same pixels.
+    ///
+    /// The crop uses `exact=1`: by default FFmpeg rounds the crop position
+    /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
+    /// at row 15 would really start at row 14 and keep a letterbox row.
     pub fn filter(&self) -> String {
         let fps = format!("fps={}", self.frame_rate);
         let scale = format!(
@@ -73,7 +77,7 @@ impl FrameRequest {
         );
         match self.crop {
             Some(c) => format!(
-                "{fps},crop={}:{}:{}:{},{scale}",
+                "{fps},crop={}:{}:{}:{}:exact=1,{scale}",
                 c.width, c.height, c.x, c.y
             ),
             None => format!("{fps},{scale}"),
@@ -443,7 +447,7 @@ mod tests {
         };
         assert_eq!(
             cropped.filter(),
-            "fps=30000/1001,crop=1920:800:0:140,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
+            "fps=30000/1001,crop=1920:800:0:140:exact=1,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
         );
     }
 
