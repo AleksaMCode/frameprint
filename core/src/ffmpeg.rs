@@ -10,6 +10,8 @@
 //!
 //! An explicit path or environment variable is used as given: if nothing is
 //! there, that is an error rather than a silent fallback to another copy.
+//! The automatic search (3 and 4) skips files that cannot be run, so on Unix a
+//! file without an execute bit does not hide a working copy found later.
 //!
 //! The located path is always absolute. A bare name such as `ffmpeg` would
 //! make [`std::process::Command`] search `PATH` and possibly run a different
@@ -191,7 +193,7 @@ impl Search {
 
         match searched
             .iter()
-            .find_map(|candidate| absolute_file(candidate))
+            .find_map(|candidate| absolute(candidate).filter(|path| is_executable(path)))
         {
             Some(found) => Ok(found),
             None => Err(Error::NotFound { tool, searched }),
@@ -199,20 +201,38 @@ impl Search {
     }
 }
 
+/// An explicit or environment-variable path: it only has to be a file. If it
+/// cannot be run, running it reports that clearly instead of silently using
+/// another copy.
 fn configured(tool: Tool, path: &Path, origin: String) -> Result<PathBuf, Error> {
-    absolute_file(path).ok_or_else(|| Error::MissingConfigured {
-        tool,
-        path: path.to_path_buf(),
-        origin,
-    })
+    absolute(path)
+        .filter(|absolute| absolute.is_file())
+        .ok_or_else(|| Error::MissingConfigured {
+            tool,
+            path: path.to_path_buf(),
+            origin,
+        })
 }
 
-/// The absolute form of `path` if it is an existing file. Relative paths are
-/// resolved against the current directory.
-fn absolute_file(path: &Path) -> Option<PathBuf> {
-    std::path::absolute(path)
-        .ok()
-        .filter(|absolute| absolute.is_file())
+/// The absolute form of `path`; relative paths are resolved against the
+/// current directory.
+fn absolute(path: &Path) -> Option<PathBuf> {
+    std::path::absolute(path).ok()
+}
+
+/// True if `path` is a file that can be run. On Unix that needs at least one
+/// execute bit; Windows has no such bit, so any file counts.
+fn is_executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 /// Version and build configuration reported by `<tool> -version`.
@@ -302,8 +322,80 @@ configuration: --prefix=/ffbuild/prefix --pkg-config-flags=--static --enable-ver
 libavutil      60. 26.100 / 60. 26.100
 ";
 
+    /// Creates an empty executable file.
     fn touch(path: &Path) {
         fs::write(path, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+
+    /// Creates an empty file without any execute bit.
+    #[cfg(unix)]
+    fn touch_not_executable(path: &Path) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::write(path, b"").unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o644)).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_file_on_path_does_not_hide_a_later_executable() {
+        let first = TempDir::new().unwrap();
+        let second = TempDir::new().unwrap();
+        touch_not_executable(&first.path().join(Tool::Ffmpeg.file_name(TARGET_TRIPLE)));
+        let usable = second.path().join(Tool::Ffmpeg.file_name(TARGET_TRIPLE));
+        touch(&usable);
+        let search = Search {
+            path_var: Some(std::env::join_paths([first.path(), second.path()]).unwrap()),
+            ..Search::default()
+        };
+        assert_eq!(search.locate(Tool::Ffmpeg).unwrap(), usable);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_executable_file_next_to_program_is_skipped() {
+        let dir = TempDir::new().unwrap();
+        touch_not_executable(&dir.path().join(Tool::Ffmpeg.file_name(TARGET_TRIPLE)));
+        let sidecar = dir
+            .path()
+            .join(Tool::Ffmpeg.sidecar_file_name(TARGET_TRIPLE));
+        touch(&sidecar);
+        let search = Search {
+            exe_dir: Some(dir.path().to_path_buf()),
+            ..Search::default()
+        };
+        assert_eq!(search.locate(Tool::Ffmpeg).unwrap(), sidecar);
+
+        fs::remove_file(&sidecar).unwrap();
+        assert!(matches!(
+            search.locate(Tool::Ffmpeg),
+            Err(Error::NotFound { .. })
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn configured_paths_stay_authoritative_even_if_not_executable() {
+        let dir = TempDir::new().unwrap();
+        let configured = dir.path().join("my-ffmpeg");
+        touch_not_executable(&configured);
+        touch(&dir.path().join(Tool::Ffmpeg.file_name(TARGET_TRIPLE)));
+        let explicit = Search {
+            explicit: Some(configured.clone()),
+            exe_dir: Some(dir.path().to_path_buf()),
+            ..Search::default()
+        };
+        assert_eq!(explicit.locate(Tool::Ffmpeg).unwrap(), configured);
+        let from_env = Search {
+            env_value: Some(configured.clone().into_os_string()),
+            exe_dir: Some(dir.path().to_path_buf()),
+            ..Search::default()
+        };
+        assert_eq!(from_env.locate(Tool::Ffmpeg).unwrap(), configured);
     }
 
     #[test]
