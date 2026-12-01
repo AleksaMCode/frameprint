@@ -1,0 +1,368 @@
+//! Video metadata from `ffprobe`.
+
+use std::fmt;
+use std::path::Path;
+use std::process::Command;
+
+use serde::Deserialize;
+
+use super::{Error, input_arg, tail};
+use crate::ffmpeg::Tool;
+
+/// A positive rational number, e.g. the frame rate `30000/1001`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rational {
+    /// Numerator, never 0.
+    pub num: u32,
+    /// Denominator, never 0.
+    pub den: u32,
+}
+
+impl Rational {
+    /// Parses `"num/den"` or a whole number. `None` unless both parts are
+    /// positive; ffprobe reports an unknown rate as `"0/0"`.
+    pub fn parse(text: &str) -> Option<Self> {
+        let (num, den) = text.trim().split_once('/').unwrap_or((text.trim(), "1"));
+        let num: u32 = num.parse().ok()?;
+        let den: u32 = den.parse().ok()?;
+        (num > 0 && den > 0).then_some(Self { num, den })
+    }
+
+    /// The value as a float.
+    pub fn as_f64(self) -> f64 {
+        f64::from(self.num) / f64::from(self.den)
+    }
+}
+
+impl fmt::Display for Rational {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}/{}", self.num, self.den)
+    }
+}
+
+/// What frameprint needs to know about a video stream.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct VideoInfo {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Frame rate: the average rate if known, otherwise the stream's base rate.
+    pub frame_rate: Rational,
+    /// Duration in seconds, always positive.
+    pub duration: f64,
+    /// Frame count stored in the container, if any. Often missing or rough.
+    pub frame_count: Option<u64>,
+}
+
+impl VideoInfo {
+    /// Number of frames when decoded at a constant `frame_rate`: the duration
+    /// times the rate, rounded, and at least 1.
+    pub fn expected_frames(&self) -> u64 {
+        let frames = (self.duration * self.frame_rate.as_f64()).round();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "duration and rate are positive and finite; `as` saturates huge values"
+        )]
+        let frames = frames as u64;
+        frames.max(1)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeOutput {
+    #[serde(default)]
+    streams: Vec<ProbeStream>,
+    format: Option<ProbeFormat>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeStream {
+    width: Option<u32>,
+    height: Option<u32>,
+    avg_frame_rate: Option<String>,
+    r_frame_rate: Option<String>,
+    nb_frames: Option<String>,
+    duration: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ProbeFormat {
+    duration: Option<String>,
+}
+
+/// Runs `ffprobe` on `input` and returns its first real video stream.
+///
+/// # Errors
+///
+/// [`Error::Run`] or [`Error::Failed`] if `ffprobe` cannot run or fails, and
+/// the errors of [`parse_probe_output`].
+pub fn probe(ffprobe: &Path, input: &Path) -> Result<VideoInfo, Error> {
+    let output = Command::new(ffprobe)
+        .args(probe_args(input)?)
+        .output()
+        .map_err(|source| Error::Run {
+            path: ffprobe.to_path_buf(),
+            source,
+        })?;
+    if !output.status.success() {
+        return Err(Error::Failed {
+            tool: Tool::Ffprobe,
+            input: input.to_path_buf(),
+            status: output.status,
+            message: tail(&output.stderr),
+        });
+    }
+    parse_probe_output(&String::from_utf8_lossy(&output.stdout), input)
+}
+
+/// Arguments for `ffprobe`. `V:0` is the first video stream that is not an
+/// attached picture such as cover art.
+fn probe_args(input: &Path) -> Result<Vec<std::ffi::OsString>, Error> {
+    let mut args: Vec<std::ffi::OsString> = [
+        "-v",
+        "error",
+        "-select_streams",
+        "V:0",
+        "-show_entries",
+        "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration:format=duration",
+        "-of",
+        "json",
+    ]
+    .into_iter()
+    .map(Into::into)
+    .collect();
+    args.push(input_arg(input)?);
+    Ok(args)
+}
+
+/// Parses `ffprobe -of json` output. `input` is only used in error messages.
+///
+/// # Errors
+///
+/// [`Error::ProbeOutput`] for invalid JSON, [`Error::NoVideoStream`] if there
+/// is no stream, [`Error::BadMetadata`] if size, rate or duration is unusable.
+pub fn parse_probe_output(json: &str, input: &Path) -> Result<VideoInfo, Error> {
+    let output: ProbeOutput = serde_json::from_str(json).map_err(|source| Error::ProbeOutput {
+        input: input.to_path_buf(),
+        source,
+    })?;
+    let bad = |problem: &str| Error::BadMetadata {
+        input: input.to_path_buf(),
+        problem: problem.to_owned(),
+    };
+    let stream = output
+        .streams
+        .into_iter()
+        .next()
+        .ok_or_else(|| Error::NoVideoStream {
+            input: input.to_path_buf(),
+        })?;
+
+    let (width, height) = match (stream.width, stream.height) {
+        (Some(w), Some(h)) if w > 0 && h > 0 => (w, h),
+        _ => return Err(bad("unknown frame size")),
+    };
+    let frame_rate = [&stream.avg_frame_rate, &stream.r_frame_rate]
+        .into_iter()
+        .flatten()
+        .find_map(|rate| Rational::parse(rate))
+        .ok_or_else(|| bad("unknown frame rate"))?;
+    // The stream's own duration is preferred: the container's may include a
+    // longer audio track.
+    let duration = [
+        stream.duration.as_deref(),
+        output.format.and_then(|f| f.duration).as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|text| text.trim().parse::<f64>().ok())
+    .find(|seconds| seconds.is_finite() && *seconds > 0.0_f64)
+    .ok_or_else(|| bad("unknown duration"))?;
+    let frame_count = stream.nb_frames.and_then(|n| n.trim().parse().ok());
+
+    Ok(VideoInfo {
+        width,
+        height,
+        frame_rate,
+        duration,
+        frame_count,
+    })
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::default_numeric_fallback,
+    reason = "test values; every number is used as f64, u32 or u64"
+)]
+mod tests {
+    use super::*;
+
+    const MP4: &str = r#"{
+        "streams": [{"width": 160, "height": 90, "r_frame_rate": "30000/1001",
+                     "avg_frame_rate": "30000/1001", "duration": "1.001000", "nb_frames": "30"}],
+        "format": {"duration": "1.001000"}
+    }"#;
+
+    const MKV: &str = r#"{
+        "streams": [{"width": 160, "height": 90, "r_frame_rate": "24/1", "avg_frame_rate": "24/1"}],
+        "format": {"duration": "2.000000"}
+    }"#;
+
+    fn parse(json: &str) -> Result<VideoInfo, Error> {
+        parse_probe_output(json, Path::new("clip"))
+    }
+
+    fn problem(json: &str) -> String {
+        match parse(json) {
+            Err(Error::BadMetadata { problem, .. }) => problem,
+            other => panic!("expected BadMetadata, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rational_parsing() {
+        assert_eq!(
+            Rational::parse("30000/1001"),
+            Some(Rational {
+                num: 30000,
+                den: 1001
+            })
+        );
+        assert_eq!(Rational::parse(" 25 "), Some(Rational { num: 25, den: 1 }));
+        for bad in ["0/0", "24/0", "0/1", "-24/1", "x/1", "24/y", "", "1/2/3"] {
+            assert_eq!(Rational::parse(bad), None, "{bad:?}");
+        }
+        let rate = Rational::parse("30000/1001").unwrap();
+        assert_eq!(rate.to_string(), "30000/1001");
+        assert!((rate.as_f64() - 29.970_029_970_029_97).abs() < 1e-12);
+    }
+
+    #[test]
+    fn parses_mp4_with_stream_duration_and_frame_count() {
+        let info = parse(MP4).unwrap();
+        assert_eq!((info.width, info.height), (160, 90));
+        assert_eq!(info.frame_rate.to_string(), "30000/1001");
+        assert!((info.duration - 1.001).abs() < 1e-12);
+        assert_eq!(info.frame_count, Some(30));
+        assert_eq!(info.expected_frames(), 30);
+    }
+
+    #[test]
+    fn parses_mkv_using_the_container_duration() {
+        let info = parse(MKV).unwrap();
+        assert!((info.duration - 2.0).abs() < 1e-12);
+        assert_eq!(info.frame_count, None);
+        assert_eq!(info.expected_frames(), 48);
+    }
+
+    #[test]
+    fn stream_duration_wins_over_container_duration() {
+        let json = MKV.replace(
+            r#""avg_frame_rate": "24/1""#,
+            r#""avg_frame_rate": "24/1", "duration": "1.5""#,
+        );
+        assert!((parse(&json).unwrap().duration - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unusable_stream_duration_falls_back_to_container() {
+        let json = MKV.replace(
+            r#""avg_frame_rate": "24/1""#,
+            r#""avg_frame_rate": "24/1", "duration": "N/A""#,
+        );
+        assert!((parse(&json).unwrap().duration - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unknown_average_rate_falls_back_to_base_rate() {
+        let json = MKV.replace(r#""avg_frame_rate": "24/1""#, r#""avg_frame_rate": "0/0""#);
+        assert_eq!(parse(&json).unwrap().frame_rate.to_string(), "24/1");
+    }
+
+    #[test]
+    fn missing_or_bad_metadata_is_reported() {
+        assert_eq!(
+            problem(&MKV.replace(r#""width": 160, "#, "")),
+            "unknown frame size"
+        );
+        assert_eq!(
+            problem(&MKV.replace(r#""height": 90"#, r#""height": 0"#)),
+            "unknown frame size"
+        );
+        assert_eq!(
+            problem(
+                &MKV.replace(r#""r_frame_rate": "24/1""#, r#""r_frame_rate": "0/0""#)
+                    .replace(r#""avg_frame_rate": "24/1""#, r#""avg_frame_rate": "0/0""#)
+            ),
+            "unknown frame rate"
+        );
+        for duration in [r#""0.000000""#, r#""-1""#, r#""inf""#, r#""N/A""#] {
+            assert_eq!(
+                problem(&MKV.replace(r#""2.000000""#, duration)),
+                "unknown duration",
+                "{duration}"
+            );
+        }
+        assert_eq!(
+            problem(r#"{"streams": [{"width": 1, "height": 1, "avg_frame_rate": "1/1"}]}"#),
+            "unknown duration"
+        );
+    }
+
+    #[test]
+    fn no_stream_and_invalid_json_are_errors() {
+        assert!(matches!(
+            parse(r#"{"streams": [], "format": {"duration": "1"}}"#),
+            Err(Error::NoVideoStream { .. })
+        ));
+        assert!(matches!(parse("{}"), Err(Error::NoVideoStream { .. })));
+        let err = parse("not json").unwrap_err();
+        assert!(matches!(err, Error::ProbeOutput { .. }), "{err:?}");
+        assert_eq!(
+            err.to_string(),
+            "could not read ffprobe output for \"clip\""
+        );
+    }
+
+    #[test]
+    fn unreadable_frame_count_is_ignored() {
+        let json = MP4.replace(r#""nb_frames": "30""#, r#""nb_frames": "N/A""#);
+        assert_eq!(parse(&json).unwrap().frame_count, None);
+    }
+
+    #[test]
+    fn expected_frames_rounds_and_is_at_least_one() {
+        let info = |duration: f64| VideoInfo {
+            width: 1,
+            height: 1,
+            frame_rate: Rational { num: 24, den: 1 },
+            duration,
+            frame_count: None,
+        };
+        assert_eq!(info(2.0).expected_frames(), 48);
+        assert_eq!(info(2.02).expected_frames(), 48);
+        assert_eq!(info(2.03).expected_frames(), 49);
+        assert_eq!(info(0.001).expected_frames(), 1);
+        assert_eq!(info(7200.0).expected_frames(), 172_800);
+    }
+
+    #[test]
+    fn probe_args_select_the_first_real_video_stream() {
+        let args = probe_args(Path::new("clip.mkv")).unwrap();
+        let text: Vec<String> = args
+            .iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(text[..4], ["-v", "error", "-select_streams", "V:0"]);
+        assert!(text.contains(&"json".to_owned()));
+        assert!(text.last().unwrap().starts_with("file:"));
+    }
+
+    #[test]
+    fn probe_reports_a_program_that_cannot_start() {
+        let err = probe(Path::new("no-such-ffprobe"), Path::new("clip.mkv")).unwrap_err();
+        assert!(matches!(err, Error::Run { .. }), "{err:?}");
+    }
+}
