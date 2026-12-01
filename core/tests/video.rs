@@ -806,3 +806,118 @@ fn a_video_starting_after_its_audio_keeps_its_timing() {
         assert_eq!(colours, expected, "{mode:?}");
     }
 }
+
+#[test]
+fn a_delayed_mp4_video_keeps_its_whole_timeline() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // MP4 stores the delay in an edit list: the video stream reports a start
+    // of 0.5 s and a duration of 1.5 s, while the audio runs from 0 to 2 s.
+    // Red keyframe at 0.5 s, blue keyframe at 1.5 s. Over the two-second
+    // timeline stripes 0 to 5 are red and 6 and 7 blue.
+    let clip = tools.make_clip(
+        "late-video.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=mono",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=0.5,format=gbrp",
+            "-filter_complex",
+            "[1][2]concat=n=2:v=1,setpts=PTS+0.5/TB[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "0:a",
+            "-t",
+            "2",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,24)",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert!((info.duration - 2.0).abs() < 0.01, "{info:?}");
+    assert_eq!(info.expected_frames(), 48);
+    for mode in [Mode::Quick, Mode::Full] {
+        let (colours, frames) = barcode_in(&tools, &clip, mode);
+        assert!(
+            colours[..6].iter().all(|&c| reddish(c)),
+            "{mode:?} {colours:?}"
+        );
+        assert!(
+            colours[6..].iter().all(|&c| bluish(c)),
+            "{mode:?} {colours:?}"
+        );
+        if mode == Mode::Quick {
+            assert_eq!(frames, 8);
+        }
+    }
+}
+
+#[test]
+fn a_video_only_mp4_with_an_edit_list_delay_is_not_padded() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // Without other streams the file itself starts at 0.5 s, so FFmpeg's
+    // timeline starts with the video: 1.5 s, red for 1.125 s then blue.
+    let clip = tools.make_clip(
+        "delayed-video-only.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1.125,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=0.375,format=gbrp",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1,setpts=PTS+0.5/TB",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,27)",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert!((info.duration - 1.5).abs() < 0.01, "{info:?}");
+    // Stripes are 0.1875 s wide: blue from 1.125 s fills stripes 6 and 7.
+    for mode in [Mode::Quick, Mode::Full] {
+        let (colours, _) = barcode_in(&tools, &clip, mode);
+        assert!(
+            colours[..6].iter().all(|&c| reddish(c)),
+            "{mode:?} {colours:?}"
+        );
+        assert!(
+            colours[6..].iter().all(|&c| bluish(c)),
+            "{mode:?} {colours:?}"
+        );
+    }
+}
