@@ -10,8 +10,10 @@
 #![warn(missing_docs)]
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod barcode;
 pub mod colour;
 pub mod ffmpeg;
+pub mod render;
 pub mod video;
 
 /// Version of the frameprint core library, as set in `Cargo.toml`.

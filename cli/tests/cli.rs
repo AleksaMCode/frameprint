@@ -1,21 +1,43 @@
-//! Runs the real `frameprint-cli` binary and checks output and exit codes.
+//! Runs the real `frameprint-cli` binary.
+//!
+//! Tests that need FFmpeg use the sidecars from `cargo xtask fetch-ffmpeg`.
+//! They are skipped when the sidecars are missing, unless
+//! `FRAMEPRINT_REQUIRE_FFMPEG=1` is set (as in CI), in which case they fail.
+//!
+//! Golden tests compare the PNG byte for byte with a file in `tests/golden/`,
+//! so any change in decoding, colour maths or PNG encoding shows up, on every
+//! platform. After an intended change, run the tests with
+//! `FRAMEPRINT_UPDATE_GOLDEN=1` to rewrite the files, and check the new
+//! images before committing them.
 
-use std::ffi::OsString;
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test setup helpers: a failed setup must fail the test"
+)]
+
+use std::ffi::{OsStr, OsString};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-fn run(args: &[&str]) -> Output {
-    run_os(&args.iter().map(OsString::from).collect::<Vec<_>>())
-}
+use frameprint_core::colour::Srgb8;
+use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
+use tempfile::TempDir;
 
-#[expect(
-    clippy::expect_used,
-    reason = "test helper: if the binary cannot start, the test must fail"
-)]
-fn run_os(args: &[OsString]) -> Output {
+fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_frameprint-cli"))
         .args(args)
         .output()
         .expect("failed to start frameprint-cli")
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn stderr(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
 /// "a" followed by a byte sequence that is not valid Unicode on this OS.
@@ -32,49 +54,306 @@ fn invalid_unicode() -> OsString {
     OsString::from_wide(&[u16::from(b'a'), 0xD800])
 }
 
-fn stdout(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-fn stderr(output: &Output) -> String {
-    String::from_utf8_lossy(&output.stderr).into_owned()
-}
-
 #[test]
-fn version_flag_succeeds_and_prints_version() {
+fn version_flag_prints_the_version() {
     let output = run(&["--version"]);
     assert!(output.status.success());
     assert_eq!(
         stdout(&output).trim(),
         format!("frameprint-cli {}", env!("CARGO_PKG_VERSION"))
     );
-    assert_eq!(stderr(&output), "");
 }
 
 #[test]
-fn no_arguments_succeeds_and_prints_usage() {
-    let output = run(&[]);
+fn help_flag_prints_usage() {
+    let output = run(&["--help"]);
     assert!(output.status.success());
-    assert!(stdout(&output).starts_with("Usage: frameprint-cli"));
+    let text = stdout(&output);
+    assert!(text.contains("Usage: frameprint-cli"), "{text}");
+    assert!(text.contains("--output <PNG>"), "{text}");
 }
 
 #[test]
-fn unknown_argument_fails_with_error_and_usage_on_stderr() {
-    let output = run(&["--bogus"]);
-    assert_eq!(output.status.code(), Some(1_i32));
+fn missing_arguments_are_a_usage_error() {
+    let output = run::<&str>(&[]);
+    assert_eq!(output.status.code(), Some(2_i32));
     assert_eq!(stdout(&output), "");
-    let err = stderr(&output);
-    assert!(err.contains("error: unknown argument \"--bogus\""), "{err}");
-    assert!(err.contains("Usage: frameprint-cli"), "{err}");
+    assert!(stderr(&output).contains("Usage: frameprint-cli"));
 }
 
 #[test]
-fn non_unicode_argument_fails_with_error_and_usage_instead_of_panicking() {
-    let output = run_os(&[invalid_unicode()]);
-    assert_eq!(output.status.code(), Some(1_i32));
-    assert_eq!(stdout(&output), "");
+fn unknown_argument_is_a_usage_error() {
+    let output = run(&["film.mkv", "-o", "out.png", "--bogus"]);
+    assert_eq!(output.status.code(), Some(2_i32));
+    assert!(stderr(&output).contains("--bogus"));
+}
+
+#[test]
+fn too_large_an_image_is_a_usage_error_before_any_decoding() {
+    // The input does not exist and no ffmpeg is given: if the size were only
+    // checked after decoding, this would fail later with code 1 instead.
+    let dir = TempDir::new().unwrap();
+    let output = run(&[
+        dir.path().join("missing.mkv").into_os_string(),
+        OsString::from("-o"),
+        dir.path().join("out.png").into_os_string(),
+        OsString::from("--width"),
+        OsString::from("20000"),
+        OsString::from("--height"),
+        OsString::from("6000"),
+        OsString::from("--ffmpeg"),
+        dir.path().join("no-ffmpeg").into_os_string(),
+    ]);
+    assert_eq!(output.status.code(), Some(2_i32));
     let err = stderr(&output);
-    assert!(err.contains("is not valid Unicode"), "{err}");
+    assert!(err.contains("20000×6000"), "{err}");
+    assert!(err.contains("at most 100000000 pixels"), "{err}");
     assert!(err.contains("Usage: frameprint-cli"), "{err}");
+    assert!(!dir.path().join("out.png").exists());
+}
+
+#[test]
+fn non_unicode_paths_are_handled_without_a_panic() {
+    let dir = TempDir::new().unwrap();
+    let mut input = dir.path().as_os_str().to_owned();
+    input.push(std::path::MAIN_SEPARATOR_STR);
+    input.push(invalid_unicode());
+    let output = run(&[
+        input,
+        OsString::from("-o"),
+        dir.path().join("out.png").into_os_string(),
+        OsString::from("--ffmpeg"),
+        dir.path().join("no-ffmpeg").into_os_string(),
+    ]);
+    assert_eq!(output.status.code(), Some(1_i32));
+    let err = stderr(&output);
+    assert!(err.starts_with("error: "), "{err}");
     assert!(!err.contains("panicked"), "{err}");
+}
+
+struct Tools {
+    ffmpeg: PathBuf,
+    ffprobe: PathBuf,
+    dir: TempDir,
+}
+
+/// The installed sidecars and a temporary folder, or `None` (test skipped)
+/// when FFmpeg is not installed.
+fn tools() -> Option<Tools> {
+    let binaries = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("app")
+        .join("src-tauri")
+        .join("binaries");
+    let ffmpeg = binaries.join(Tool::Ffmpeg.sidecar_file_name(TARGET_TRIPLE));
+    let ffprobe = binaries.join(Tool::Ffprobe.sidecar_file_name(TARGET_TRIPLE));
+    if ffmpeg.is_file() && ffprobe.is_file() {
+        return Some(Tools {
+            ffmpeg,
+            ffprobe,
+            dir: TempDir::new().unwrap(),
+        });
+    }
+    assert!(
+        std::env::var_os("FRAMEPRINT_REQUIRE_FFMPEG").is_none_or(|v| v != "1"),
+        "FFmpeg sidecars are missing; run `cargo xtask fetch-ffmpeg`"
+    );
+    eprintln!("skipped: FFmpeg sidecars are not installed");
+    None
+}
+
+impl Tools {
+    /// Runs ffmpeg with `args` to write `name` in the temporary folder.
+    /// Encoding is single-threaded and bit-exact so the clip is the same on
+    /// every machine.
+    fn make_clip(&self, name: &str, args: &[&str]) -> PathBuf {
+        let path = self.dir.path().join(name);
+        let mut output = OsString::from("file:");
+        output.push(&path);
+        let result = Command::new(&self.ffmpeg)
+            .args(["-v", "error", "-y"])
+            .args(args)
+            .args([
+                "-threads",
+                "1",
+                "-fflags",
+                "+bitexact",
+                "-flags",
+                "+bitexact",
+            ])
+            .arg(output)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "making {name} failed: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        path
+    }
+
+    /// Runs frameprint-cli on `input` (plus `extra` arguments) and returns
+    /// its output and the PNG.
+    fn barcode(&self, input: &Path, width: u32, height: u32, extra: &[&str]) -> (Output, Vec<u8>) {
+        let png = self.dir.path().join("barcode.png");
+        let (width, height) = (width.to_string(), height.to_string());
+        let mut args: Vec<&OsStr> = vec![
+            input.as_os_str(),
+            "-o".as_ref(),
+            png.as_os_str(),
+            "--width".as_ref(),
+            width.as_ref(),
+            "--height".as_ref(),
+            height.as_ref(),
+            "--ffmpeg".as_ref(),
+            self.ffmpeg.as_os_str(),
+            "--ffprobe".as_ref(),
+            self.ffprobe.as_os_str(),
+        ];
+        args.extend(extra.iter().map(OsStr::new));
+        let output = run(&args);
+        assert!(
+            output.status.success(),
+            "frameprint-cli failed: {}",
+            stderr(&output)
+        );
+        let bytes = std::fs::read(&png).unwrap();
+        (output, bytes)
+    }
+}
+
+/// Decodes a PNG into its size and pixels.
+fn decode(bytes: &[u8]) -> (u32, u32, Vec<Srgb8>) {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut buffer = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut buffer).unwrap();
+    assert_eq!(info.color_type, png::ColorType::Rgb);
+    buffer.truncate(info.buffer_size());
+    let pixels = buffer
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[r, g, b]| Srgb8::new(r, g, b))
+        .collect();
+    (info.width, info.height, pixels)
+}
+
+/// Compares `bytes` with `tests/golden/<name>`, or rewrites the file when
+/// `FRAMEPRINT_UPDATE_GOLDEN=1`.
+fn assert_golden(name: &str, bytes: &[u8]) {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("golden")
+        .join(name);
+    if std::env::var_os("FRAMEPRINT_UPDATE_GOLDEN").is_some_and(|v| v == "1") {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        eprintln!("updated {}", path.display());
+        return;
+    }
+    let expected = std::fs::read(&path).unwrap_or_else(|err| {
+        panic!(
+            "cannot read {}: {err}; run with FRAMEPRINT_UPDATE_GOLDEN=1 to create it",
+            path.display()
+        )
+    });
+    assert!(
+        bytes == expected.as_slice(),
+        "{name} differs from the golden file ({} bytes vs {}); if the change is intended, rerun with FRAMEPRINT_UPDATE_GOLDEN=1",
+        bytes.len(),
+        expected.len()
+    );
+}
+
+#[test]
+fn red_then_blue_clip_gives_a_red_and_blue_barcode() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "red-blue.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1,format=gbrp",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    );
+    let (output, png) = tools.barcode(&clip, 8, 2, &[]);
+
+    let (width, height, pixels) = decode(&png);
+    assert_eq!((width, height), (8, 2));
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    let row = [red, red, red, red, blue, blue, blue, blue];
+    assert_eq!(pixels, [row, row].concat());
+
+    let out = stdout(&output);
+    assert!(out.starts_with("Wrote "), "{out}");
+    assert!(out.contains("8x2, 8 stripes"), "{out}");
+    assert!(stderr(&output).contains("100%"), "{}", stderr(&output));
+    assert_golden("red-blue-8x2.png", &png);
+}
+
+#[test]
+fn test_pattern_barcode_matches_golden_file() {
+    let Some(tools) = tools() else { return };
+    // A moving test pattern in 4:2:0, so decoding, chroma conversion,
+    // scaling and averaging all contribute to the colours.
+    let clip = tools.make_clip(
+        "testsrc.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=2",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let (_, png) = tools.barcode(&clip, 50, 4, &[]);
+    let (width, height, pixels) = decode(&png);
+    assert_eq!((width, height), (50, 4));
+    // 2 s at 25 fps over 50 stripes: one frame per stripe, and the pattern
+    // moves, so neighbouring stripes are not all the same colour.
+    let first_row = &pixels[..50];
+    assert!(first_row.windows(2).any(|pair| pair[0] != pair[1]));
+    assert_golden("testsrc2-50x4.png", &png);
+}
+
+#[test]
+fn quiet_hides_progress_but_keeps_the_summary() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "quiet.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    );
+    for flag in ["-q", "--quiet"] {
+        let (output, png) = tools.barcode(&clip, 4, 1, &[flag]);
+        assert_eq!(stderr(&output), "", "{flag}");
+        assert!(stdout(&output).starts_with("Wrote "), "{flag}");
+        let (_, _, pixels) = decode(&png);
+        assert_eq!(pixels, [Srgb8::new(255, 0, 0); 4]);
+    }
 }

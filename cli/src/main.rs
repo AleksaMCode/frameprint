@@ -1,86 +1,228 @@
-//! `frameprint-cli`: command-line front end for frameprint.
-//!
-//! Currently supports `--help` and `--version`.
+//! `frameprint-cli`: turns a video into a movie barcode PNG.
 
 use std::ffi::OsString;
+use std::io::Write;
+use std::path::PathBuf;
 use std::process::ExitCode;
 
+use anyhow::{Context, Result};
+use clap::error::ErrorKind;
+use clap::{CommandFactory, Parser};
+use frameprint_core::barcode::{self, Tools};
+use frameprint_core::ffmpeg::{Search, Tool};
+use frameprint_core::render;
+use frameprint_core::video::Progress;
+
+/// Turns a video into a movie barcode: every slice of time becomes one
+/// stripe, coloured with the average of its frames.
+#[derive(Debug, Parser)]
+#[command(name = "frameprint-cli", bin_name = "frameprint-cli", version)]
+struct Args {
+    /// Video file to read.
+    input: PathBuf,
+
+    /// PNG file to write.
+    #[arg(short, long, value_name = "PNG")]
+    output: PathBuf,
+
+    /// Image width in pixels; also the number of stripes.
+    #[arg(long, default_value_t = 1920, value_parser = side())]
+    width: u32,
+
+    /// Image height in pixels.
+    #[arg(long, default_value_t = 1080, value_parser = side())]
+    height: u32,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "ffmpeg to use [default: $FRAMEPRINT_FFMPEG, next to this program, or PATH]"
+    )]
+    ffmpeg: Option<PathBuf>,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "ffprobe to use [default: $FRAMEPRINT_FFPROBE, next to this program, or PATH]"
+    )]
+    ffprobe: Option<PathBuf>,
+
+    /// Don't print progress. Errors and the final summary are still printed.
+    #[arg(short, long)]
+    quiet: bool,
+}
+
+/// Accepted image sides: 1 to the renderer's limit.
+fn side() -> clap::builder::RangedI64ValueParser<u32> {
+    clap::value_parser!(u32).range(1..=i64::from(render::MAX_SIDE))
+}
+
+/// Parses the command line and checks values that clap cannot check one by
+/// one, such as the total image size, so a bad combination is a usage error
+/// reported before any video is read.
+///
+/// # Errors
+///
+/// The clap error to print, including `--help` and `--version` output.
+fn parse_args(
+    args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
+) -> Result<Args, clap::Error> {
+    let parsed = Args::try_parse_from(args)?;
+    render::check_size(parsed.width, parsed.height)
+        .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
+    Ok(parsed)
+}
+
 fn main() -> ExitCode {
-    match to_strings(std::env::args_os().skip(1)).and_then(|args| run(&args)) {
-        Ok(output) => {
-            println!("{output}");
+    let args = match parse_args(std::env::args_os()) {
+        Ok(args) => args,
+        Err(err) => {
+            // Help and version go to stdout with code 0, errors to stderr
+            // with code 2.
+            let _ = err.print();
+            return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
+        }
+    };
+    match run(&args, &mut std::io::stderr()) {
+        Ok(summary) => {
+            println!("{summary}");
             ExitCode::SUCCESS
         }
-        Err(message) => {
-            eprintln!("error: {message}");
-            eprintln!("{}", usage());
+        Err(err) => {
+            eprintln!("error: {err:#}");
             ExitCode::FAILURE
         }
     }
 }
 
-/// Converts raw arguments to strings, rejecting any that are not valid Unicode
-/// instead of panicking like `std::env::args()` does.
-fn to_strings(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, String> {
-    args.into_iter()
-        .map(|arg| {
-            arg.into_string()
-                .map_err(|raw| format!("argument {:?} is not valid Unicode", raw.to_string_lossy()))
-        })
-        .collect()
+/// Makes the barcode and returns a one-line summary. Progress goes to `log`
+/// unless `--quiet` was given.
+fn run(args: &Args, log: &mut impl Write) -> Result<String> {
+    let locate = |tool: Tool, explicit: &Option<PathBuf>| {
+        Search::from_environment(tool, explicit.clone()).locate(tool)
+    };
+    let tools = Tools {
+        ffmpeg: locate(Tool::Ffmpeg, &args.ffmpeg)?,
+        ffprobe: locate(Tool::Ffprobe, &args.ffprobe)?,
+    };
+
+    let mut shown = 0;
+    let colours = barcode::average_stripes(&tools, &args.input, args.width, &mut |progress| {
+        let step = tenths(progress);
+        if step > shown && !args.quiet {
+            shown = step;
+            // Progress is informational; a closed stderr must not stop the work.
+            let _ = writeln!(log, "{}%", step * 10);
+        }
+    })
+    .with_context(|| format!("could not read {}", args.input.display()))?;
+
+    let image = render::strip(&colours, args.width, args.height)?;
+    image.save_png(&args.output)?;
+    Ok(format!(
+        "Wrote {} ({}x{}, {} stripes)",
+        args.output.display(),
+        args.width,
+        args.height,
+        colours.len()
+    ))
 }
 
-/// Handles the arguments and returns the text to print, or an error message.
-fn run(args: &[String]) -> Result<String, String> {
-    match args {
-        [] => Ok(usage()),
-        [flag] if flag == "-h" || flag == "--help" => Ok(usage()),
-        [flag] if flag == "-V" || flag == "--version" => Ok(version()),
-        [other, ..] => Err(format!("unknown argument {other:?}")),
-    }
-}
-
-fn version() -> String {
-    format!("frameprint-cli {}", frameprint_core::VERSION)
-}
-
-fn usage() -> String {
-    "Usage: frameprint-cli [--help | --version]\n\
-     \n\
-     Rendering is not implemented yet."
-        .to_owned()
+/// Which 10% step decoding has reached (0 to 10).
+fn tenths(progress: Progress) -> u64 {
+    progress
+        .frames_done
+        .saturating_mul(10)
+        .checked_div(progress.frames_expected)
+        .map_or(10, |step| step.min(10))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(ToString::to_string).collect()
+    fn parse(args: &[&str]) -> Result<Args, clap::Error> {
+        parse_args(std::iter::once("frameprint-cli").chain(args.iter().copied()))
     }
 
     #[test]
-    fn no_arguments_prints_usage() {
-        assert_eq!(run(&args(&[])), Ok(usage()));
+    fn defaults_are_hd() {
+        let args = parse(&["film.mkv", "-o", "out.png"]).unwrap();
+        assert_eq!(args.input, PathBuf::from("film.mkv"));
+        assert_eq!(args.output, PathBuf::from("out.png"));
+        assert_eq!((args.width, args.height), (1920, 1080));
+        assert_eq!((args.ffmpeg, args.ffprobe), (None, None));
+        assert!(!args.quiet);
     }
 
     #[test]
-    fn help_flags_print_usage() {
-        assert_eq!(run(&args(&["--help"])), Ok(usage()));
-        assert_eq!(run(&args(&["-h"])), Ok(usage()));
+    fn all_options() {
+        let args = parse(&[
+            "film.mkv",
+            "--output",
+            "out.png",
+            "--width",
+            "3840",
+            "--height",
+            "200",
+            "--ffmpeg",
+            "/opt/ffmpeg",
+            "--ffprobe",
+            "/opt/ffprobe",
+        ])
+        .unwrap();
+        assert_eq!((args.width, args.height), (3840, 200));
+        assert_eq!(args.ffmpeg, Some(PathBuf::from("/opt/ffmpeg")));
+        assert_eq!(args.ffprobe, Some(PathBuf::from("/opt/ffprobe")));
     }
 
     #[test]
-    fn version_flags_print_core_version() {
-        let expected = format!("frameprint-cli {}", frameprint_core::VERSION);
-        assert_eq!(run(&args(&["--version"])), Ok(expected.clone()));
-        assert_eq!(run(&args(&["-V"])), Ok(expected));
+    fn quiet_has_a_short_and_a_long_form() {
+        assert!(parse(&["film.mkv", "-o", "out.png", "-q"]).unwrap().quiet);
+        assert!(
+            parse(&["film.mkv", "-o", "out.png", "--quiet"])
+                .unwrap()
+                .quiet
+        );
     }
 
     #[test]
-    fn unknown_argument_is_an_error() {
-        let err = run(&args(&["--bogus"])).unwrap_err();
-        assert!(err.contains("--bogus"), "{err}");
+    fn input_and_output_are_required() {
+        assert!(parse(&[]).is_err());
+        assert!(parse(&["film.mkv"]).is_err());
+        assert!(parse(&["-o", "out.png"]).is_err());
+    }
+
+    #[test]
+    fn sizes_must_be_in_range() {
+        for bad in ["0", "32769", "-5", "wide"] {
+            assert!(parse(&["f", "-o", "o", "--width", bad]).is_err(), "{bad}");
+            assert!(parse(&["f", "-o", "o", "--height", bad]).is_err(), "{bad}");
+        }
+        assert!(parse(&["f", "-o", "o", "--width", "32768"]).is_ok());
+    }
+
+    #[test]
+    fn total_size_is_checked_right_after_parsing() {
+        let err = parse(&["f", "-o", "o", "--width", "20000", "--height", "6000"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+        assert_eq!(err.exit_code(), 2_i32);
+        let message = err.to_string();
+        assert!(message.contains("20000×6000"), "{message}");
+        assert!(message.contains("at most 100000000 pixels"), "{message}");
+
+        // Exactly at the limit is fine; one row more is not.
+        assert!(parse(&["f", "-o", "o", "--width", "10000", "--height", "10000"]).is_ok());
+        assert!(parse(&["f", "-o", "o", "--width", "32768", "--height", "3051"]).is_ok());
+        assert!(parse(&["f", "-o", "o", "--width", "32768", "--height", "3052"]).is_err());
+    }
+
+    #[test]
+    fn help_and_version_are_not_failures() {
+        for flag in ["--help", "--version"] {
+            let err = parse(&[flag]).unwrap_err();
+            assert_eq!(err.exit_code(), 0_i32, "{flag}");
+        }
     }
 
     /// "a" followed by a byte sequence that is not valid Unicode on this OS.
@@ -98,20 +240,60 @@ mod tests {
     }
 
     #[test]
-    fn valid_arguments_convert_unchanged() {
-        let raw = vec![OsString::from("--version"), OsString::from("ünïcödé")];
-        assert_eq!(to_strings(raw), Ok(args(&["--version", "ünïcödé"])));
+    fn paths_need_not_be_unicode() {
+        let args = parse_args([
+            OsString::from("frameprint-cli"),
+            invalid_unicode(),
+            OsString::from("-o"),
+            invalid_unicode(),
+        ])
+        .unwrap();
+        assert_eq!(args.input.as_os_str(), invalid_unicode());
     }
 
     #[test]
-    fn no_arguments_convert_to_empty() {
-        assert_eq!(to_strings(Vec::new()), Ok(Vec::new()));
+    fn non_unicode_option_values_are_an_error_not_a_panic() {
+        let result = parse_args([
+            OsString::from("frameprint-cli"),
+            OsString::from("film.mkv"),
+            OsString::from("-o"),
+            OsString::from("out.png"),
+            OsString::from("--width"),
+            invalid_unicode(),
+        ]);
+        assert!(result.is_err());
     }
 
     #[test]
-    fn non_unicode_argument_is_an_error_not_a_panic() {
-        let raw = vec![OsString::from("--version"), invalid_unicode()];
-        let err = to_strings(raw).unwrap_err();
-        assert_eq!(err, "argument \"a\u{FFFD}\" is not valid Unicode");
+    fn progress_steps() {
+        let step = |done, expected| {
+            tenths(Progress {
+                frames_done: done,
+                frames_expected: expected,
+            })
+        };
+        assert_eq!(step(0, 100), 0);
+        assert_eq!(step(19, 100), 1);
+        assert_eq!(step(100, 100), 10);
+        assert_eq!(step(120, 100), 10);
+        assert_eq!(step(5, 0), 10);
+    }
+
+    #[test]
+    fn run_reports_a_missing_ffmpeg() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let args = Args {
+            input: dir.path().join("film.mkv"),
+            output: dir.path().join("out.png"),
+            width: 8,
+            height: 2,
+            ffmpeg: Some(dir.path().join("no-ffmpeg")),
+            ffprobe: Some(dir.path().join("no-ffprobe")),
+            quiet: false,
+        };
+        let mut log = Vec::new();
+        let err = run(&args, &mut log).unwrap_err();
+        assert!(format!("{err:#}").contains("ffmpeg was set to"), "{err:#}");
+        assert!(!args.output.exists());
     }
 }
