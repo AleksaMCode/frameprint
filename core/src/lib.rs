@@ -14,7 +14,9 @@ pub mod barcode;
 pub mod colour;
 pub mod dominant;
 pub mod ffmpeg;
+pub mod json;
 pub mod render;
+pub mod svg;
 pub mod video;
 
 /// Version of the frameprint core library, as set in `Cargo.toml`.

@@ -1,8 +1,9 @@
-//! `frameprint-cli`: turns a video into a movie barcode PNG.
+//! `frameprint-cli`: turns a video into a movie barcode (PNG or SVG), and
+//! its stripe data (JSON).
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -11,8 +12,9 @@ use clap::{CommandFactory, Parser};
 use frameprint_core::barcode::{self, CropMode, Method, Mode, Options, Tools};
 use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
-use frameprint_core::render::{self, Size};
+use frameprint_core::render::{self, Layout, Size};
 use frameprint_core::video::Progress;
+use frameprint_core::{json, svg};
 
 /// Turns a video into a movie barcode: every slice of time becomes one
 /// stripe, coloured with the average or the dominant colour of its frames.
@@ -22,19 +24,31 @@ struct Args {
     /// Video file to read.
     input: PathBuf,
 
-    /// PNG file to write.
-    #[arg(short, long, value_name = "PNG")]
-    output: PathBuf,
+    /// File to write: .png or .svg for the barcode, .json for its stripe
+    /// data. Repeat to write several from one decoding.
+    #[arg(short, long, value_name = "FILE", required = true)]
+    output: Vec<PathBuf>,
+
+    /// How the stripes are arranged: side by side (strip), or as slices of a
+    /// circle, clockwise from 12 o'clock (wheel).
+    #[arg(long, default_value_t = Layout::Strip, value_name = "strip|wheel")]
+    layout: Layout,
+
+    /// Size of the hole in the middle of a wheel, as a percentage of its
+    /// diameter [default: 0]
+    #[arg(long, value_name = "0-90", value_parser = clap::value_parser!(u8).range(0..=i64::from(render::MAX_HOLE)))]
+    hole: Option<u8>,
 
     #[arg(
         long,
         value_name = "PRESET|WxH",
         conflicts_with_all = ["width", "height"],
-        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT [default: hd]"
+        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT; a wheel is centred, as large as fits [default: hd, or 1080x1080 for a wheel]"
     )]
     size: Option<Size>,
 
-    /// Image width in pixels, instead of --size [default: 1920]
+    /// Image width in pixels, instead of --size [default: 1920, or 1080 for
+    /// a wheel]
     #[arg(long, value_parser = side())]
     width: Option<u32>,
 
@@ -47,8 +61,8 @@ struct Args {
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=MAX_STRIPES))]
     stripes: Option<u32>,
 
-    /// Print resolution stored in the PNG, in dots per inch [default: 300
-    /// for a3 and a2, none otherwise]
+    /// Print resolution, in dots per inch: stored in a PNG, and sets an SVG's
+    /// size in millimetres [default: 300 for a3 and a2, none otherwise]
     #[arg(long, value_name = "DPI", value_parser = clap::value_parser!(u32).range(1..=10_000))]
     dpi: Option<u32>,
 
@@ -96,6 +110,30 @@ struct Args {
     quiet: bool,
 }
 
+/// File formats, chosen by the output's extension.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    Png,
+    Svg,
+    Json,
+}
+
+impl Format {
+    /// The format for `path`'s extension, in any case.
+    fn of(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        match extension.as_str() {
+            "png" => Some(Self::Png),
+            "svg" => Some(Self::Svg),
+            "json" => Some(Self::Json),
+            _ => None,
+        }
+    }
+}
+
+/// Default side of a wheel's square image.
+const WHEEL_SIDE: u32 = 1080;
+
 /// Most stripes accepted.
 const MAX_STRIPES: i64 = 100_000;
 
@@ -115,6 +153,33 @@ fn parse_args(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
 ) -> Result<Args, clap::Error> {
     let parsed = Args::try_parse_from(args)?;
+    for (index, path) in parsed.output.iter().enumerate() {
+        if Format::of(path).is_none() {
+            return Err(Args::command().error(
+                ErrorKind::ValueValidation,
+                format!(
+                    "cannot tell the format of {}: use a .png, .svg or .json file",
+                    path.display()
+                ),
+            ));
+        }
+        if parsed
+            .output
+            .get(..index)
+            .is_some_and(|before| before.contains(path))
+        {
+            return Err(Args::command().error(
+                ErrorKind::ArgumentConflict,
+                format!("{} is given more than once", path.display()),
+            ));
+        }
+    }
+    if parsed.hole.is_some() && parsed.layout == Layout::Strip {
+        return Err(Args::command().error(
+            ErrorKind::ArgumentConflict,
+            "--hole only applies to --layout wheel",
+        ));
+    }
     let size = parsed.image_size();
     render::check_size(size.width, size.height)
         .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
@@ -133,16 +198,31 @@ fn parse_args(
 
 impl Args {
     /// The image size: --size, or --width and --height (each defaulting to
-    /// HD), with --dpi overriding the preset's print resolution.
+    /// HD, or to a 1080-pixel square for a wheel), with --dpi overriding the
+    /// preset's print resolution.
     fn image_size(&self) -> Size {
+        let (width, height) = match self.layout {
+            Layout::Strip => (Size::HD.width, Size::HD.height),
+            Layout::Wheel { .. } => (WHEEL_SIDE, WHEEL_SIDE),
+        };
         let size = self.size.unwrap_or(Size {
-            width: self.width.unwrap_or(Size::HD.width),
-            height: self.height.unwrap_or(Size::HD.height),
+            width: self.width.unwrap_or(width),
+            height: self.height.unwrap_or(height),
             dpi: None,
         });
         Size {
             dpi: self.dpi.or(size.dpi),
             ..size
+        }
+    }
+
+    /// The layout, with the wheel's hole from --hole.
+    fn layout(&self) -> Layout {
+        match self.layout {
+            Layout::Strip => Layout::Strip,
+            Layout::Wheel { .. } => Layout::Wheel {
+                hole: self.hole.unwrap_or(0),
+            },
         }
     }
 
@@ -182,8 +262,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// Makes the barcode and returns a one-line summary. Progress goes to `log`
-/// unless `--quiet` was given.
+/// Makes the barcode, writes every output and returns a one-line summary.
+/// Progress goes to `log` unless `--quiet` was given.
 fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     let locate = |tool: Tool, explicit: &Option<PathBuf>| {
         Search::from_environment(tool, explicit.clone()).locate(tool)
@@ -212,8 +292,21 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     })
     .with_context(|| format!("could not read {}", args.input.display()))?;
 
-    let image = render::strip(&barcode.colours, size.width, size.height)?.with_dpi(size.dpi);
-    image.save_png(&args.output)?;
+    let layout = args.layout();
+    for path in &args.output {
+        match Format::of(path) {
+            Some(Format::Png) => render::draw(&barcode.colours, layout, size.width, size.height)?
+                .with_dpi(size.dpi)
+                .save_png(path)?,
+            Some(Format::Svg) => {
+                render::save_text(path, &svg::draw(&barcode.colours, layout, size)?)?;
+            }
+            Some(Format::Json) => {
+                render::save_text(path, &json::stripes(&barcode, &options, &args.input))?;
+            }
+            None => anyhow::bail!("cannot tell the format of {}", path.display()),
+        }
+    }
     let crop = barcode
         .crop
         .map_or_else(|| "no crop".to_owned(), |crop| format!("crop {crop}"));
@@ -221,9 +314,18 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
         .dpi
         .map_or_else(String::new, |dpi| format!(", {dpi} DPI"));
     let quick = if args.quick { ", quick preview" } else { "" };
+    let wheel = match layout {
+        Layout::Strip => "",
+        Layout::Wheel { .. } => "wheel, ",
+    };
+    let outputs: Vec<String> = args
+        .output
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect();
     Ok(format!(
-        "Wrote {} ({}x{}{dpi}, {} stripes, {crop}{quick})",
-        args.output.display(),
+        "Wrote {} ({wheel}{}x{}{dpi}, {} stripes, {crop}{quick})",
+        outputs.join(", "),
         size.width,
         size.height,
         barcode.colours.len()
@@ -251,7 +353,8 @@ mod tests {
     fn defaults_are_hd() {
         let args = parse(&["film.mkv", "-o", "out.png"]).unwrap();
         assert_eq!(args.input, PathBuf::from("film.mkv"));
-        assert_eq!(args.output, PathBuf::from("out.png"));
+        assert_eq!(args.output, [PathBuf::from("out.png")]);
+        assert_eq!(args.layout(), Layout::Strip);
         assert_eq!(args.image_size(), Size::HD);
         assert_eq!(args.stripe_count(), 1920);
         assert!(!args.quick);
@@ -426,8 +529,84 @@ mod tests {
         .unwrap();
         assert_eq!(args.stripe_count(), 240);
         assert_eq!(args.image_size().width, 7016);
-        assert!(parse(&["f", "-o", "o", "--stripes", "100000"]).is_ok());
-        assert!(parse(&["f", "-o", "o", "--stripes", "100001"]).is_err());
+        assert!(parse(&["f", "-o", "o.png", "--stripes", "100000"]).is_ok());
+        assert!(parse(&["f", "-o", "o.png", "--stripes", "100001"]).is_err());
+    }
+
+    #[test]
+    fn several_outputs_in_any_supported_format() {
+        let args = parse(&[
+            "film.mkv", "-o", "a.png", "--output", "b.SVG", "-o", "c.json",
+        ])
+        .unwrap();
+        let formats: Vec<_> = args.output.iter().map(|p| Format::of(p)).collect();
+        assert_eq!(
+            formats,
+            [Some(Format::Png), Some(Format::Svg), Some(Format::Json)]
+        );
+        for bad in ["out.jpg", "out", "out.png.bak", ".png"] {
+            let err = parse(&["film.mkv", "-o", bad]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{bad}");
+            assert!(
+                err.to_string().contains("use a .png, .svg or .json file"),
+                "{err}"
+            );
+        }
+        let err = parse(&["film.mkv", "-o", "a.png", "-o", "b.json", "-o", "a.png"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+        assert!(
+            err.to_string().contains("a.png is given more than once"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn wheel_layout_defaults_to_a_square() {
+        let wheel = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", "wheel"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = wheel(&[]).unwrap();
+        assert_eq!(args.layout(), Layout::Wheel { hole: 0 });
+        assert_eq!(
+            args.image_size(),
+            Size {
+                width: 1080,
+                height: 1080,
+                dpi: None
+            }
+        );
+        assert_eq!(args.stripe_count(), 1080);
+        assert_eq!(
+            wheel(&["--width", "500"]).unwrap().image_size().height,
+            1080
+        );
+        assert_eq!(wheel(&["--size", "a3"]).unwrap().image_size(), Size::A3);
+        assert_eq!(
+            wheel(&["--hole", "40"]).unwrap().layout(),
+            Layout::Wheel { hole: 40 }
+        );
+        assert_eq!(
+            wheel(&["--hole", "91"]).unwrap_err().kind(),
+            ErrorKind::ValueValidation
+        );
+        let err = parse(&["film.mkv", "-o", "out.png", "--hole", "20"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+        assert!(
+            err.to_string().contains("only applies to --layout wheel"),
+            "{err}"
+        );
+        let err = parse(&["film.mkv", "-o", "out.png", "--layout", "spiral"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn formats_come_from_the_extension() {
+        assert_eq!(Format::of(Path::new("a/b.PnG")), Some(Format::Png));
+        assert_eq!(Format::of(Path::new("b.json")), Some(Format::Json));
+        assert_eq!(Format::of(Path::new("b.svgz")), None);
+        assert_eq!(Format::of(Path::new("b")), None);
     }
 
     #[test]
@@ -459,15 +638,21 @@ mod tests {
     #[test]
     fn sizes_must_be_in_range() {
         for bad in ["0", "32769", "-5", "wide"] {
-            assert!(parse(&["f", "-o", "o", "--width", bad]).is_err(), "{bad}");
-            assert!(parse(&["f", "-o", "o", "--height", bad]).is_err(), "{bad}");
+            assert!(
+                parse(&["f", "-o", "o.png", "--width", bad]).is_err(),
+                "{bad}"
+            );
+            assert!(
+                parse(&["f", "-o", "o.png", "--height", bad]).is_err(),
+                "{bad}"
+            );
         }
-        assert!(parse(&["f", "-o", "o", "--width", "32768"]).is_ok());
+        assert!(parse(&["f", "-o", "o.png", "--width", "32768"]).is_ok());
     }
 
     #[test]
     fn total_size_is_checked_right_after_parsing() {
-        let err = parse(&["f", "-o", "o", "--width", "20000", "--height", "6000"]).unwrap_err();
+        let err = parse(&["f", "-o", "o.png", "--width", "20000", "--height", "6000"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
         assert_eq!(err.exit_code(), 2_i32);
         let message = err.to_string();
@@ -475,9 +660,9 @@ mod tests {
         assert!(message.contains("at most 100000000 pixels"), "{message}");
 
         // Exactly at the limit is fine; one row more is not.
-        assert!(parse(&["f", "-o", "o", "--width", "10000", "--height", "10000"]).is_ok());
-        assert!(parse(&["f", "-o", "o", "--width", "32768", "--height", "3051"]).is_ok());
-        assert!(parse(&["f", "-o", "o", "--width", "32768", "--height", "3052"]).is_err());
+        assert!(parse(&["f", "-o", "o.png", "--width", "10000", "--height", "10000"]).is_ok());
+        assert!(parse(&["f", "-o", "o.png", "--width", "32768", "--height", "3051"]).is_ok());
+        assert!(parse(&["f", "-o", "o.png", "--width", "32768", "--height", "3052"]).is_err());
     }
 
     #[test]
@@ -508,10 +693,15 @@ mod tests {
             OsString::from("frameprint-cli"),
             invalid_unicode(),
             OsString::from("-o"),
-            invalid_unicode(),
+            {
+                let mut output = invalid_unicode();
+                output.push(".png");
+                output
+            },
         ])
         .unwrap();
         assert_eq!(args.input.as_os_str(), invalid_unicode());
+        assert_eq!(Format::of(&args.output[0]), Some(Format::Png));
     }
 
     #[test]
@@ -547,7 +737,9 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let args = Args {
             input: dir.path().join("film.mkv"),
-            output: dir.path().join("out.png"),
+            output: vec![dir.path().join("out.png")],
+            layout: Layout::Strip,
+            hole: None,
             size: None,
             width: Some(8),
             height: Some(2),
@@ -565,6 +757,6 @@ mod tests {
         let mut log = Vec::new();
         let err = run(&args, &mut log).unwrap_err();
         assert!(format!("{err:#}").contains("ffmpeg was set to"), "{err:#}");
-        assert!(!args.output.exists());
+        assert!(!args.output[0].exists());
     }
 }
