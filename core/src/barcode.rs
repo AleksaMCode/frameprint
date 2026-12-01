@@ -37,6 +37,9 @@ pub enum Error {
         /// The input file.
         input: PathBuf,
     },
+    /// The dominant-colour settings are out of range.
+    #[error("invalid dominant-colour settings: {0}")]
+    InvalidSettings(String),
     /// A manual crop does not fit inside the video frame.
     #[error("crop {crop} does not fit inside the {width}×{height} video")]
     CropOutsideFrame {
@@ -310,15 +313,23 @@ pub fn fill_gaps(colours: Vec<Option<Srgb8>>) -> Option<Vec<Srgb8>> {
 ///
 /// # Errors
 ///
-/// [`Error::Video`] if probing, crop detection or decoding fails,
-/// [`Error::CropOutsideFrame`] for a manual crop that does not fit, and
-/// [`Error::NoFrames`] if the video has no frames.
+/// [`Error::InvalidSettings`] for out-of-range dominant-colour settings
+/// (checked before anything is decoded), [`Error::Video`] if probing, crop
+/// detection or decoding fails, [`Error::CropOutsideFrame`] for a manual
+/// crop that does not fit, and [`Error::NoFrames`] if the video has no
+/// frames.
 pub fn compute(
     tools: &Tools,
     input: &Path,
     options: &Options,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Barcode, Error> {
+    if options.method == Method::Dominant {
+        options
+            .dominant
+            .validate()
+            .map_err(Error::InvalidSettings)?;
+    }
     let info = probe(&tools.ffprobe, input)?;
     let expected = info.expected_frames();
     let plan = ChunkPlan::new(options.stripes, expected)?;
@@ -535,6 +546,91 @@ mod tests {
             Some(vec![RED, RED, RED, BLUE, BLUE])
         );
         assert_eq!(fill_gaps(vec![Some(BLUE)]), Some(vec![BLUE]));
+    }
+
+    fn missing_tools() -> Tools {
+        Tools {
+            ffmpeg: PathBuf::from("no-such-ffmpeg"),
+            ffprobe: PathBuf::from("no-such-ffprobe"),
+        }
+    }
+
+    fn dominant_options(k: usize, vibrance: f64) -> Options {
+        Options {
+            method: Method::Dominant,
+            dominant: dominant::Settings { k, vibrance },
+            ..Options::new(4)
+        }
+    }
+
+    #[test]
+    fn invalid_dominant_settings_are_reported_before_decoding() {
+        // The tools do not exist, so reaching FFmpeg would give a Run error;
+        // InvalidSettings shows the check happens first.
+        for options in [
+            dominant_options(0, 1.0),
+            dominant_options(9, 1.0),
+            dominant_options(5, -1.0),
+        ] {
+            let err = compute(
+                &missing_tools(),
+                Path::new("clip.mkv"),
+                &options,
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(matches!(err, Error::InvalidSettings(_)), "{err:?}");
+        }
+        let err = compute(
+            &missing_tools(),
+            Path::new("clip.mkv"),
+            &dominant_options(0, 1.0),
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "invalid dominant-colour settings: k must be 3 to 8, not 0"
+        );
+    }
+
+    #[test]
+    fn valid_dominant_settings_reach_decoding() {
+        for k in [3, 8] {
+            let err = compute(
+                &missing_tools(),
+                Path::new("clip.mkv"),
+                &dominant_options(k, 0.0),
+                &mut |_| {},
+            )
+            .unwrap_err();
+            assert!(
+                matches!(err, Error::Video(video::Error::Run { .. })),
+                "k = {k}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn dominant_settings_are_ignored_by_the_average_method() {
+        let options = Options {
+            dominant: dominant::Settings {
+                k: 0,
+                vibrance: f64::NAN,
+            },
+            ..Options::new(4)
+        };
+        let err = compute(
+            &missing_tools(),
+            Path::new("clip.mkv"),
+            &options,
+            &mut |_| {},
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, Error::Video(video::Error::Run { .. })),
+            "{err:?}"
+        );
     }
 
     #[test]

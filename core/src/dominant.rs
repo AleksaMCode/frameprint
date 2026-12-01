@@ -66,6 +66,32 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// Checks that `k` is within [`K_RANGE`] and `vibrance` is a finite,
+    /// non-negative number.
+    ///
+    /// # Errors
+    ///
+    /// A message saying which setting is invalid.
+    pub fn validate(&self) -> Result<(), String> {
+        if !K_RANGE.contains(&self.k) {
+            return Err(format!(
+                "k must be {} to {}, not {}",
+                K_RANGE.start(),
+                K_RANGE.end(),
+                self.k
+            ));
+        }
+        if !self.vibrance.is_finite() || self.vibrance < 0.0_f64 {
+            return Err(format!(
+                "vibrance must be a number of at least 0, not {}",
+                self.vibrance
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The random-number generator for one stripe. Each stripe gets its own
 /// stream, derived from the global seed and the stripe number, so results do
 /// not depend on the order stripes are processed in.
@@ -614,5 +640,29 @@ mod tests {
         assert_eq!(settings.k, 5);
         assert!((settings.vibrance - 1.0).abs() < f64::EPSILON);
         assert!(K_RANGE.contains(&settings.k));
+        assert_eq!(settings.validate(), Ok(()));
+    }
+
+    #[test]
+    fn k_must_be_in_range() {
+        for k in [3, 5, 8] {
+            let settings = Settings { k, vibrance: 1.0 };
+            assert_eq!(settings.validate(), Ok(()), "k = {k}");
+        }
+        for k in [0, 1, 2, 9, usize::MAX] {
+            let err = Settings { k, vibrance: 1.0 }.validate().unwrap_err();
+            assert_eq!(err, format!("k must be 3 to 8, not {k}"));
+        }
+    }
+
+    #[test]
+    fn vibrance_must_be_finite_and_not_negative() {
+        for vibrance in [0.0, 1.0, 2.0, 10.0] {
+            assert_eq!(Settings { k: 5, vibrance }.validate(), Ok(()), "{vibrance}");
+        }
+        for vibrance in [-0.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let err = Settings { k: 5, vibrance }.validate().unwrap_err();
+            assert!(err.starts_with("vibrance must be"), "{vibrance}: {err}");
+        }
     }
 }
