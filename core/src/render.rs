@@ -1,6 +1,5 @@
 //! Drawing barcodes and writing them as PNG.
 
-use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -103,8 +102,14 @@ impl RgbImage {
         Ok(())
     }
 
-    /// Writes a PNG file. The image goes to a temporary file next to `path`
-    /// first, so an interrupted write never leaves a broken PNG behind.
+    /// Writes a PNG file.
+    ///
+    /// The image is first written to a new temporary file in the same folder,
+    /// created exclusively under a random name, so it can never overwrite or
+    /// delete a file this call did not create. Only after encoding, flushing
+    /// and syncing succeed is it renamed over `path`, so an interrupted save
+    /// never leaves a broken PNG and never damages an existing one. On failure
+    /// the temporary file is removed.
     ///
     /// # Errors
     ///
@@ -115,22 +120,33 @@ impl RgbImage {
             path: path.to_path_buf(),
             source,
         };
-        let mut part = path.as_os_str().to_owned();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        let result = File::create(&part)
-            .map_err(write_error)
-            .and_then(|file| {
-                let mut writer = BufWriter::new(file);
-                self.encode_png(&mut writer)?;
-                writer.flush().map_err(write_error)
-            })
-            .and_then(|()| fs::rename(&part, path).map_err(write_error));
-        if result.is_err() {
-            // Best effort: the error below matters more than the leftover.
-            let _ = fs::remove_file(&part);
+        let folder = folder_of(path);
+        let mut prefix = std::ffi::OsString::from(".");
+        prefix.push(path.file_name().unwrap_or_else(|| "barcode".as_ref()));
+        prefix.push(".");
+        // Dropping `temp` on any early return deletes it, and only it.
+        let mut temp = tempfile::Builder::new()
+            .prefix(&prefix)
+            .suffix(".part")
+            .tempfile_in(folder)
+            .map_err(write_error)?;
+        {
+            let mut writer = BufWriter::new(temp.as_file_mut());
+            self.encode_png(&mut writer)?;
+            writer.flush().map_err(write_error)?;
         }
-        result
+        temp.as_file().sync_all().map_err(write_error)?;
+        temp.persist(path).map_err(|err| write_error(err.error))?;
+        Ok(())
+    }
+}
+
+/// The folder `path` is in. A bare file name such as `out.png` has an empty
+/// parent, which means the current folder.
+fn folder_of(path: &Path) -> &Path {
+    match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
     }
 }
 
@@ -201,6 +217,7 @@ pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<RgbImage, Err
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use tempfile::TempDir;
 
     const RED: Srgb8 = Srgb8::new(255, 0, 0);
@@ -316,8 +333,18 @@ mod tests {
         assert_eq!(encode(), encode());
     }
 
+    /// Names of the files in `dir`, sorted.
+    fn files_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
     #[test]
-    fn save_png_writes_the_file_and_no_leftovers() {
+    fn save_png_replaces_the_file_and_leaves_nothing_else() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("barcode.png");
         fs::write(&path, b"old").unwrap();
@@ -326,7 +353,34 @@ mod tests {
         let (width, height, data) = decode(&fs::read(&path).unwrap());
         assert_eq!((width, height), (4, 2));
         assert_eq!(data, image.as_bytes());
-        assert!(!dir.path().join("barcode.png.part").exists());
+        assert_eq!(files_in(dir.path()), ["barcode.png"]);
+    }
+
+    #[test]
+    fn save_png_never_touches_a_sibling_named_like_a_temporary_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("barcode.png");
+        let sibling = dir.path().join("barcode.png.part");
+        fs::write(&sibling, b"someone else's file").unwrap();
+        strip(&[RED], 2, 1).unwrap().save_png(&path).unwrap();
+        assert_eq!(fs::read(&sibling).unwrap(), b"someone else's file");
+        assert_eq!(files_in(dir.path()), ["barcode.png", "barcode.png.part"]);
+    }
+
+    #[test]
+    fn failed_save_removes_only_its_own_temporary_file() {
+        let dir = TempDir::new().unwrap();
+        // The output path is a folder, so the final rename fails after the
+        // temporary file was written.
+        let path = dir.path().join("barcode.png");
+        fs::create_dir(&path).unwrap();
+        let sibling = dir.path().join("barcode.png.part");
+        fs::write(&sibling, b"keep me").unwrap();
+        let err = strip(&[RED], 2, 1).unwrap().save_png(&path).unwrap_err();
+        assert!(matches!(err, Error::Write { .. }), "{err:?}");
+        assert!(path.is_dir());
+        assert_eq!(fs::read(&sibling).unwrap(), b"keep me");
+        assert_eq!(files_in(dir.path()), ["barcode.png", "barcode.png.part"]);
     }
 
     #[test]
@@ -336,6 +390,17 @@ mod tests {
         let err = strip(&[RED], 1, 1).unwrap().save_png(&path).unwrap_err();
         assert!(matches!(err, Error::Write { .. }), "{err:?}");
         assert!(err.to_string().contains("barcode.png"), "{err}");
+    }
+
+    #[test]
+    fn temporary_files_go_next_to_the_output() {
+        assert_eq!(folder_of(Path::new("out.png")), Path::new("."));
+        assert_eq!(
+            folder_of(Path::new("renders/out.png")),
+            Path::new("renders")
+        );
+        let absolute = std::env::temp_dir().join("out.png");
+        assert_eq!(folder_of(&absolute), std::env::temp_dir());
     }
 
     struct FailingWriter;
