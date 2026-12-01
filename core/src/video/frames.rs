@@ -31,6 +31,13 @@ pub struct Crop {
 }
 
 /// How `ffmpeg` should decode a video for analysis.
+///
+/// Frames are always decoded in the orientation they are stored in
+/// (`-noautorotate`): FFmpeg would otherwise turn rotated videos (such as
+/// phone recordings) upright before any filter runs, while `ffprobe` reports
+/// the stored size. Keeping the stored orientation means sizes, crop
+/// detection and crops all use the same coordinates. Average colours do not
+/// depend on orientation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FrameRequest {
     /// The video file.
@@ -43,7 +50,8 @@ pub struct FrameRequest {
     /// frames to keep it, so frame `n` always shows time `n / frame_rate` and
     /// a clip of `d` seconds gives `d × frame_rate` frames.
     pub frame_rate: Rational,
-    /// Part of the source frame to keep before scaling, if any.
+    /// Part of the source frame to keep before scaling, if any, in stored
+    /// (unrotated) pixels.
     pub crop: Option<Crop>,
     /// Where to start decoding, in milliseconds from the beginning. Seeking
     /// happens before decoding (`-ss` before `-i`), so it is fast.
@@ -110,6 +118,7 @@ impl FrameRequest {
             args.push("-ss".into());
             args.push(format!("{}.{:03}", start_ms / 1000, start_ms % 1000).into());
         }
+        args.push("-noautorotate".into());
         args.push("-i".into());
         args.push(input_arg(&self.input)?);
         args.push("-map".into());
@@ -499,12 +508,19 @@ mod tests {
     fn args_decode_to_raw_rgb_at_a_constant_rate() {
         let args = texts(&request().args().unwrap());
         assert_eq!(
-            args[..5],
-            ["-nostdin", "-hide_banner", "-loglevel", "error", "-i"]
+            args[..6],
+            [
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-noautorotate",
+                "-i"
+            ]
         );
-        assert!(args[5].starts_with("file:") && args[5].ends_with("clip.mkv"));
+        assert!(args[6].starts_with("file:") && args[6].ends_with("clip.mkv"));
         assert_eq!(
-            args[6..],
+            args[7..],
             [
                 "-map",
                 "0:V:0",
@@ -532,7 +548,7 @@ mod tests {
         };
         let args = texts(&r.args().unwrap());
         assert_eq!(
-            args[..7],
+            args[..8],
             [
                 "-nostdin",
                 "-hide_banner",
@@ -540,11 +556,12 @@ mod tests {
                 "error",
                 "-ss",
                 "83.045",
+                "-noautorotate",
                 "-i"
             ]
         );
-        assert!(args[7].starts_with("file:"));
-        assert_eq!(args[8..12], ["-map", "0:V:0", "-frames:v", "3"]);
+        assert!(args[8].starts_with("file:"));
+        assert_eq!(args[9..13], ["-map", "0:V:0", "-frames:v", "3"]);
         let zero = FrameRequest {
             start_ms: Some(5),
             ..request()

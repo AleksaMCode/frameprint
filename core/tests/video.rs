@@ -545,3 +545,48 @@ fn dark_scenes_do_not_shrink_the_crop() {
         })
     );
 }
+
+#[test]
+fn rotated_videos_use_the_stored_orientation_throughout() {
+    use frameprint_core::barcode::{self, CropMode};
+
+    let Some(tools) = tools() else { return };
+    // A pillarboxed clip, and the same stream flagged to be shown rotated by
+    // 90 degrees (as phone recordings often are).
+    let upright = tools.make_clip(
+        "pillarbox-upright.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=240x180:r=24:d=4,pad=320:180:40:0:black",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let source = format!("file:{}", upright.display());
+    let rotated = tools.make_clip(
+        "pillarbox-rotated.mkv",
+        &["-display_rotation:v:0", "90", "-i", &source, "-c", "copy"],
+    );
+
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    let make = |clip: &Path| {
+        barcode::average_stripes(&barcode_tools, clip, 12, CropMode::Auto, &mut |_| {}).unwrap()
+    };
+    let (straight, turned) = (make(&upright), make(&rotated));
+    let expected_crop = Crop {
+        width: 240,
+        height: 180,
+        x: 40,
+        y: 0,
+    };
+    assert_eq!(straight.crop, Some(expected_crop));
+    assert_eq!(turned.crop, Some(expected_crop));
+    assert_eq!(turned.colours, straight.colours);
+}

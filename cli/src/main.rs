@@ -48,7 +48,8 @@ struct Args {
     ffprobe: Option<PathBuf>,
 
     /// Black bars: detect and crop them (auto), keep the whole frame (off), or
-    /// crop to WIDTH:HEIGHT:X:Y in source pixels.
+    /// crop to WIDTH:HEIGHT:X:Y in source pixels (as stored, before any
+    /// rotation the file asks players to apply).
     #[arg(long, default_value_t = CropMode::Auto, value_name = "auto|off|W:H:X:Y")]
     crop: CropMode,
 

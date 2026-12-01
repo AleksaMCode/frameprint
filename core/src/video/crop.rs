@@ -12,6 +12,9 @@
 //!    contains every one of them, so a dark scene can never cut real picture.
 //! 4. An axis that loses under 2% is left uncropped (noise), and a crop that
 //!    would keep under 40% of either side is ignored as a mistake.
+//!
+//! Coordinates are in the orientation frames are stored in; see
+//! [`FrameRequest`] for why rotation is never applied.
 
 use std::fmt;
 use std::path::Path;
