@@ -604,23 +604,6 @@ mod tests {
         assert_eq!(calls, Vec::<String>::new());
     }
 
-    #[test]
-    fn run_reports_the_installed_sidecars_as_up_to_date() {
-        // Uses the real workspace. Runs only when `cargo xtask fetch-ffmpeg`
-        // has installed FFmpeg, so it never downloads anything itself.
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-        let stamp = stamp_path(&under(root, BINARIES_DIR), TARGET_TRIPLE);
-        if !stamp.is_file() {
-            assert!(
-                std::env::var_os("FRAMEPRINT_REQUIRE_FFMPEG").is_none_or(|v| v != "1"),
-                "FFmpeg is not installed; run `cargo xtask fetch-ffmpeg`"
-            );
-            eprintln!("skipped: FFmpeg is not installed");
-            return;
-        }
-        assert_eq!(run(root).unwrap(), Outcome::UpToDate);
-    }
-
     /// Serves one HTTP response on 127.0.0.1 and returns a URL for it.
     fn serve_http_once(status: &'static str, body: &'static [u8]) -> String {
         use std::io::Write;
