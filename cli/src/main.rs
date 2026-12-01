@@ -2,11 +2,11 @@
 //!
 //! Currently supports `--help` and `--version`.
 
+use std::ffi::OsString;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match run(&args) {
+    match to_strings(std::env::args_os().skip(1)).and_then(|args| run(&args)) {
         Ok(output) => {
             println!("{output}");
             ExitCode::SUCCESS
@@ -17,6 +17,17 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Converts raw arguments to strings, rejecting any that are not valid Unicode
+/// instead of panicking like `std::env::args()` does.
+fn to_strings(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, String> {
+    args.into_iter()
+        .map(|arg| {
+            arg.into_string()
+                .map_err(|raw| format!("argument {:?} is not valid Unicode", raw.to_string_lossy()))
+        })
+        .collect()
 }
 
 /// Handles the arguments and returns the text to print, or an error message.
@@ -70,5 +81,37 @@ mod tests {
     fn unknown_argument_is_an_error() {
         let err = run(&args(&["--bogus"])).unwrap_err();
         assert!(err.contains("--bogus"), "{err}");
+    }
+
+    /// "a" followed by a byte sequence that is not valid Unicode on this OS.
+    #[cfg(unix)]
+    fn invalid_unicode() -> OsString {
+        use std::os::unix::ffi::OsStringExt;
+        OsString::from_vec(vec![b'a', 0xFF])
+    }
+
+    /// "a" followed by an unpaired UTF-16 surrogate.
+    #[cfg(windows)]
+    fn invalid_unicode() -> OsString {
+        use std::os::windows::ffi::OsStringExt;
+        OsString::from_wide(&[u16::from(b'a'), 0xD800])
+    }
+
+    #[test]
+    fn valid_arguments_convert_unchanged() {
+        let raw = vec![OsString::from("--version"), OsString::from("ünïcödé")];
+        assert_eq!(to_strings(raw), Ok(args(&["--version", "ünïcödé"])));
+    }
+
+    #[test]
+    fn no_arguments_convert_to_empty() {
+        assert_eq!(to_strings(Vec::new()), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn non_unicode_argument_is_an_error_not_a_panic() {
+        let raw = vec![OsString::from("--version"), invalid_unicode()];
+        let err = to_strings(raw).unwrap_err();
+        assert_eq!(err, "argument \"a\u{FFFD}\" is not valid Unicode");
     }
 }
