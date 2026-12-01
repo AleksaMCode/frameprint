@@ -68,6 +68,17 @@ impl VideoInfo {
         let frames = frames as u64;
         frames.max(1)
     }
+
+    /// The duration in whole milliseconds, at least 1.
+    pub fn duration_ms(&self) -> u64 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the duration is positive and finite; `as` saturates huge values"
+        )]
+        let ms = (self.duration * 1000.0_f64).round() as u64;
+        ms.max(1)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -346,6 +357,21 @@ mod tests {
         assert_eq!(info(2.03).expected_frames(), 49);
         assert_eq!(info(0.001).expected_frames(), 1);
         assert_eq!(info(7200.0).expected_frames(), 172_800);
+    }
+
+    #[test]
+    fn duration_in_whole_milliseconds() {
+        let info = |duration: f64| VideoInfo {
+            width: 1,
+            height: 1,
+            frame_rate: Rational { num: 24, den: 1 },
+            duration,
+            frame_count: None,
+        };
+        assert_eq!(info(2.0).duration_ms(), 2000);
+        assert_eq!(info(1.0004).duration_ms(), 1000);
+        assert_eq!(info(1.0005).duration_ms(), 1001);
+        assert_eq!(info(0.0001).duration_ms(), 1);
     }
 
     #[test]

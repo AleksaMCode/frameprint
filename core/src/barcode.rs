@@ -124,6 +124,18 @@ impl fmt::Display for Method {
     }
 }
 
+/// How much of the video is decoded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Mode {
+    /// Every frame, at the video's frame rate (the default).
+    #[default]
+    Full,
+    /// Keyframes only, one frame per stripe: seconds instead of minutes, but
+    /// each stripe shows a single keyframe, and stripes repeat when there are
+    /// more stripes than keyframes. Meant for previews.
+    Quick,
+}
+
 /// What to compute.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Options {
@@ -135,6 +147,8 @@ pub struct Options {
     pub method: Method,
     /// Settings for [`Method::Dominant`].
     pub dominant: dominant::Settings,
+    /// How much of the video is decoded.
+    pub mode: Mode,
 }
 
 impl Options {
@@ -145,8 +159,32 @@ impl Options {
             crop: CropMode::default(),
             method: Method::default(),
             dominant: dominant::Settings::default(),
+            mode: Mode::default(),
         }
     }
+}
+
+/// Frame rate that gives exactly `stripes` frames over `duration_ms`
+/// milliseconds, as an exact fraction.
+fn quick_rate(stripes: u32, duration_ms: u64) -> video::Rational {
+    let num = u64::from(stripes) * 1000;
+    let den = duration_ms.max(1);
+    let divisor = gcd(num, den);
+    let (num, den) = (num / divisor, den / divisor);
+    // Both fit in u32 for any stripe count and any duration up to about 49
+    // days; scale down evenly otherwise.
+    let shift = num.max(den).checked_ilog2().unwrap_or(0).saturating_sub(31);
+    video::Rational {
+        num: u32::try_from(num >> shift).unwrap_or(u32::MAX).max(1),
+        den: u32::try_from(den >> shift).unwrap_or(u32::MAX).max(1),
+    }
+}
+
+fn gcd(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.max(1)
 }
 
 /// A computed barcode.
@@ -371,7 +409,15 @@ pub fn compute(
             .map_err(Error::InvalidSettings)?;
     }
     let info = probe(&tools.ffprobe, input)?;
-    let expected = info.expected_frames();
+    let duration_ms = info.duration_ms();
+    let (frame_rate, expected, keyframes_only) = match options.mode {
+        Mode::Full => (info.frame_rate, info.expected_frames(), None),
+        Mode::Quick => (
+            quick_rate(options.stripes, duration_ms),
+            u64::from(options.stripes),
+            Some(duration_ms),
+        ),
+    };
     let plan = ChunkPlan::new(options.stripes, expected)?;
     let crop = match options.crop {
         CropMode::Auto => detect_crop(&tools.ffmpeg, input, &info)?,
@@ -389,10 +435,11 @@ pub fn compute(
         input: input.to_path_buf(),
         width: ANALYSIS_WIDTH,
         height: ANALYSIS_HEIGHT,
-        frame_rate: info.frame_rate,
+        frame_rate,
         crop,
         start_ms: None,
         frame_limit: None,
+        keyframes_only,
     };
 
     let mut collector = match options.method {
@@ -627,6 +674,45 @@ mod tests {
         assert_eq!(options.crop, CropMode::Auto);
         assert_eq!(options.method, Method::Average);
         assert_eq!(options.dominant, dominant::Settings::default());
+        assert_eq!(options.mode, Mode::Full);
+    }
+
+    #[test]
+    fn quick_rate_gives_one_frame_per_stripe() {
+        // 1920 stripes over 2 hours: 1920/7200 s, reduced.
+        assert_eq!(
+            quick_rate(1920, 7_200_000),
+            video::Rational { num: 4, den: 15 }
+        );
+        // 8 stripes over 2 s: 4 per second.
+        assert_eq!(quick_rate(8, 2000), video::Rational { num: 4, den: 1 });
+        // Uneven durations stay exact.
+        assert_eq!(
+            quick_rate(50, 2001),
+            video::Rational {
+                num: 50_000,
+                den: 2001
+            }
+        );
+        // A zero duration cannot divide by zero.
+        assert_eq!(quick_rate(4, 0), video::Rational { num: 4000, den: 1 });
+        // Huge values are scaled down but keep their ratio closely.
+        let huge = quick_rate(u32::MAX, u64::MAX);
+        let ratio = f64::from(huge.num) / f64::from(huge.den);
+        // u64::MAX is 2^64 - 1, which is 2^32 × 2^32 in f64.
+        let two_to_32 = 4_294_967_296.0_f64;
+        let expected = f64::from(u32::MAX) * 1000.0_f64 / (two_to_32 * two_to_32);
+        assert!(
+            (ratio / expected - 1.0_f64).abs() < 1e-6_f64,
+            "{ratio} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn greatest_common_divisor() {
+        assert_eq!(gcd(12, 18), 6);
+        assert_eq!(gcd(7, 0), 7);
+        assert_eq!(gcd(0, 0), 1);
     }
 
     #[test]

@@ -58,6 +58,12 @@ pub struct FrameRequest {
     pub start_ms: Option<u64>,
     /// Stop after this many frames.
     pub frame_limit: Option<u32>,
+    /// Quick mode: decode only keyframes (`-skip_frame nokey`), which skips
+    /// most of the decoding work. The value is the video's duration in
+    /// milliseconds: each keyframe is held until the next and the last one
+    /// until the end, so `frame_rate` still yields evenly spaced frames over
+    /// the whole video, each showing the latest keyframe.
+    pub keyframes_only: Option<u64>,
 }
 
 impl FrameRequest {
@@ -80,24 +86,37 @@ impl FrameRequest {
 
     /// The video filter chain: constant frame rate first (so dropped frames
     /// are never scaled), then the crop, then scaling to the output size and
-    /// converting to RGB in one step. Scaling uses area averaging and bit-exact
+    /// converting to RGB in one step. In keyframes-only mode the order is
+    /// reversed: crop and scale the few keyframes, then repeat them. Scaling uses area averaging and bit-exact
     /// arithmetic, so every CPU produces the same pixels.
     ///
     /// The crop uses `exact=1`: by default FFmpeg rounds the crop position
     /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
     /// at row 15 would really start at row 14 and keep a letterbox row.
     pub fn filter(&self) -> String {
-        let fps = format!("fps={}", self.frame_rate);
-        let scale = format!(
-            "scale={}:{}:flags=area+accurate_rnd+bitexact,format=rgb24",
-            self.width, self.height
+        let crop = self
+            .crop
+            .map(|c| format!("crop={}:{}:{}:{}:exact=1,", c.width, c.height, c.x, c.y));
+        let crop_and_scale = format!(
+            "{}scale={}:{}:flags=area+accurate_rnd+bitexact,format=rgb24",
+            crop.unwrap_or_default(),
+            self.width,
+            self.height
         );
-        match self.crop {
-            Some(c) => format!(
-                "{fps},crop={}:{}:{}:{}:exact=1,{scale}",
-                c.width, c.height, c.x, c.y
-            ),
-            None => format!("{fps},{scale}"),
+        match self.keyframes_only {
+            // Keyframes are cropped and scaled first, so the duplicates the
+            // fps filter makes are copies of small frames. Without tpad, the
+            // fps filter would stop at the last keyframe's timestamp; trim
+            // then cuts at the exact duration.
+            Some(duration_ms) => {
+                let duration = seconds(duration_ms);
+                format!(
+                    "{crop_and_scale},tpad=stop_mode=clone:stop_duration={duration},\
+                     fps={},trim=duration={duration}",
+                    self.frame_rate
+                )
+            }
+            None => format!("fps={},{crop_and_scale}", self.frame_rate),
         }
     }
 
@@ -116,7 +135,11 @@ impl FrameRequest {
             .collect();
         if let Some(start_ms) = self.start_ms {
             args.push("-ss".into());
-            args.push(format!("{}.{:03}", start_ms / 1000, start_ms % 1000).into());
+            args.push(seconds(start_ms).into());
+        }
+        if self.keyframes_only.is_some() {
+            args.push("-skip_frame".into());
+            args.push("nokey".into());
         }
         args.push("-noautorotate".into());
         args.push("-i".into());
@@ -144,6 +167,11 @@ impl FrameRequest {
         }
         Ok(args)
     }
+}
+
+/// Milliseconds as FFmpeg seconds with exactly three decimals, e.g. `83.045`.
+fn seconds(ms: u64) -> String {
+    format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
 /// One decoded frame: `width` × `height` RGB pixels, row by row.
@@ -226,6 +254,7 @@ impl<R: Read> FrameReader<R> {
             crop: None,
             start_ms: None,
             frame_limit: None,
+            keyframes_only: None,
         };
         Ok(Self {
             frame_bytes: probe.frame_bytes()?,
@@ -454,6 +483,7 @@ mod tests {
             crop: None,
             start_ms: None,
             frame_limit: None,
+            keyframes_only: None,
         }
     }
 
@@ -567,6 +597,45 @@ mod tests {
             ..request()
         };
         assert!(texts(&zero.args().unwrap()).contains(&"0.005".to_owned()));
+    }
+
+    #[test]
+    fn keyframes_only_skips_other_frames_and_covers_the_whole_duration() {
+        let r = FrameRequest {
+            keyframes_only: Some(7_200_500),
+            frame_rate: Rational {
+                num: 1920,
+                den: 7200,
+            },
+            ..request()
+        };
+        assert_eq!(
+            r.filter(),
+            "scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24,\
+             tpad=stop_mode=clone:stop_duration=7200.500,fps=1920/7200,trim=duration=7200.500"
+        );
+        let args = texts(&r.args().unwrap());
+        let skip = args.iter().position(|a| a == "-skip_frame").unwrap();
+        let input = args.iter().position(|a| a == "-i").unwrap();
+        assert_eq!(args[skip + 1], "nokey");
+        assert!(skip < input, "-skip_frame must come before -i: {args:?}");
+        assert!(!texts(&request().args().unwrap()).contains(&"-skip_frame".to_owned()));
+        let cropped = FrameRequest {
+            crop: Some(Crop {
+                width: 1920,
+                height: 800,
+                x: 0,
+                y: 140,
+            }),
+            ..r
+        };
+        assert!(
+            cropped
+                .filter()
+                .starts_with("crop=1920:800:0:140:exact=1,scale=4:2:"),
+            "{}",
+            cropped.filter()
+        );
     }
 
     #[test]

@@ -1,7 +1,9 @@
 //! Drawing barcodes and writing them as PNG.
 
+use std::fmt;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 
 use crate::colour::Srgb8;
 
@@ -46,12 +48,94 @@ pub enum Error {
     },
 }
 
+/// An output size, with a print resolution for print sizes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Size {
+    /// Width in pixels.
+    pub width: u32,
+    /// Height in pixels.
+    pub height: u32,
+    /// Print resolution in dots per inch, stored in the PNG, if any.
+    pub dpi: Option<u32>,
+}
+
+impl Size {
+    /// Full HD screen, 1920×1080.
+    pub const HD: Self = Self::screen(1920, 1080);
+    /// 4K UHD screen, 3840×2160.
+    pub const UHD_4K: Self = Self::screen(3840, 2160);
+    /// A3 landscape at 300 DPI (420 × 297 mm).
+    pub const A3: Self = Self::print(4961, 3508);
+    /// A2 landscape at 300 DPI (594 × 420 mm).
+    pub const A2: Self = Self::print(7016, 4961);
+
+    const fn screen(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            dpi: None,
+        }
+    }
+
+    const fn print(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            dpi: Some(300),
+        }
+    }
+}
+
+impl Default for Size {
+    fn default() -> Self {
+        Self::HD
+    }
+}
+
+impl FromStr for Size {
+    type Err = String;
+
+    /// Parses a preset (`hd`, `4k`, `a3`, `a2`, any case) or `WIDTHxHEIGHT`.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        let text = text.trim();
+        match text.to_ascii_lowercase().as_str() {
+            "hd" => return Ok(Self::HD),
+            "4k" => return Ok(Self::UHD_4K),
+            "a3" => return Ok(Self::A3),
+            "a2" => return Ok(Self::A2),
+            _ => {}
+        }
+        let invalid = || format!("expected hd, 4k, a3, a2 or WIDTHxHEIGHT, got {text:?}");
+        let (width, height) = text.split_once(['x', 'X', '×']).ok_or_else(invalid)?;
+        let width: u32 = width.trim().parse().map_err(|_| invalid())?;
+        let height: u32 = height.trim().parse().map_err(|_| invalid())?;
+        Ok(Self::screen(width, height))
+    }
+}
+
+impl fmt::Display for Size {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}x{}", self.width, self.height)?;
+        if let Some(dpi) = self.dpi {
+            write!(f, " at {dpi} DPI")?;
+        }
+        Ok(())
+    }
+}
+
+/// Pixels per metre for `dpi` dots per inch, rounded (300 DPI is 11811).
+pub fn pixels_per_metre(dpi: u32) -> u32 {
+    let ppm = (u64::from(dpi) * 10_000 + 127) / 254;
+    u32::try_from(ppm).unwrap_or(u32::MAX)
+}
+
 /// An 8-bit RGB image, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RgbImage {
     width: u32,
     height: u32,
     data: Vec<u8>,
+    dpi: Option<u32>,
 }
 
 impl RgbImage {
@@ -68,6 +152,18 @@ impl RgbImage {
     /// Raw RGB bytes, 3 per pixel, row by row.
     pub fn as_bytes(&self) -> &[u8] {
         &self.data
+    }
+
+    /// Print resolution stored with the image, if any.
+    pub const fn dpi(&self) -> Option<u32> {
+        self.dpi
+    }
+
+    /// The same image, marked for printing at `dpi` dots per inch (or
+    /// unmarked for `None`). The resolution is stored in the PNG.
+    #[must_use]
+    pub fn with_dpi(self, dpi: Option<u32>) -> Self {
+        Self { dpi, ..self }
     }
 
     /// The pixel at (`x`, `y`), or `None` outside the image.
@@ -102,6 +198,14 @@ impl RgbImage {
         encoder.set_depth(png::BitDepth::Eight);
         encoder.set_compression(png::Compression::Fast);
         encoder.set_filter(png::Filter::Adaptive);
+        if let Some(dpi) = self.dpi {
+            let ppm = pixels_per_metre(dpi);
+            encoder.set_pixel_dims(Some(png::PixelDimensions {
+                xppu: ppm,
+                yppu: ppm,
+                unit: png::Unit::Meter,
+            }));
+        }
         let mut png = encoder.write_header()?;
         png.write_image_data(&self.data)?;
         png.finish()?;
@@ -228,6 +332,7 @@ pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<RgbImage, Err
         width,
         height,
         data,
+        dpi: None,
     })
 }
 
@@ -326,6 +431,115 @@ mod tests {
         assert!(check_size(20_000, 6_000).is_err());
         assert!(check_size(0, 1).is_err());
         assert!(check_size(1, MAX_SIDE + 1).is_err());
+    }
+
+    #[test]
+    fn presets_have_the_documented_sizes() {
+        assert_eq!(
+            Size::HD,
+            Size {
+                width: 1920,
+                height: 1080,
+                dpi: None
+            }
+        );
+        assert_eq!(
+            Size::UHD_4K,
+            Size {
+                width: 3840,
+                height: 2160,
+                dpi: None
+            }
+        );
+        assert_eq!(
+            Size::A3,
+            Size {
+                width: 4961,
+                height: 3508,
+                dpi: Some(300)
+            }
+        );
+        assert_eq!(
+            Size::A2,
+            Size {
+                width: 7016,
+                height: 4961,
+                dpi: Some(300)
+            }
+        );
+        assert_eq!(Size::default(), Size::HD);
+        // A3 and A2 in millimetres at 300 DPI, rounded to whole pixels.
+        let px = |mm: f64| (mm / 25.4_f64 * 300.0_f64).round();
+        let half = 0.5_f64;
+        assert!((f64::from(Size::A3.width) - px(420.0_f64)).abs() < half);
+        assert!((f64::from(Size::A3.height) - px(297.0_f64)).abs() < half);
+        assert!((f64::from(Size::A2.width) - px(594.0_f64)).abs() < half);
+        assert!((f64::from(Size::A2.height) - px(420.0_f64)).abs() < half);
+        // Every preset can be drawn.
+        for size in [Size::HD, Size::UHD_4K, Size::A3, Size::A2] {
+            assert!(check_size(size.width, size.height).is_ok(), "{size}");
+        }
+    }
+
+    #[test]
+    fn size_text() {
+        assert_eq!("hd".parse::<Size>(), Ok(Size::HD));
+        assert_eq!("4K".parse::<Size>(), Ok(Size::UHD_4K));
+        assert_eq!(" A3 ".parse::<Size>(), Ok(Size::A3));
+        assert_eq!("a2".parse::<Size>(), Ok(Size::A2));
+        let custom = Size {
+            width: 1200,
+            height: 300,
+            dpi: None,
+        };
+        assert_eq!("1200x300".parse::<Size>(), Ok(custom));
+        assert_eq!("1200X300".parse::<Size>(), Ok(custom));
+        assert_eq!("1200×300".parse::<Size>(), Ok(custom));
+        for bad in ["", "big", "1200", "1200x", "x300", "-1x300", "12.5x3"] {
+            let err = bad.parse::<Size>().unwrap_err();
+            assert!(
+                err.starts_with("expected hd, 4k, a3, a2 or WIDTHxHEIGHT"),
+                "{bad:?}: {err}"
+            );
+        }
+        assert_eq!(Size::HD.to_string(), "1920x1080");
+        assert_eq!(Size::A3.to_string(), "4961x3508 at 300 DPI");
+    }
+
+    #[test]
+    fn dpi_conversion() {
+        assert_eq!(pixels_per_metre(300), 11_811);
+        assert_eq!(pixels_per_metre(72), 2835);
+        assert_eq!(pixels_per_metre(96), 3780);
+        assert_eq!(pixels_per_metre(0), 0);
+        assert_eq!(pixels_per_metre(u32::MAX), u32::MAX);
+    }
+
+    /// The pHYs chunk of a PNG, if any.
+    fn pixel_dims(bytes: &[u8]) -> Option<png::PixelDimensions> {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        reader.info().pixel_dims
+    }
+
+    #[test]
+    fn dpi_is_stored_in_the_png_only_when_set() {
+        let image = strip(&[RED, BLUE], 4, 2).unwrap();
+        assert_eq!(image.dpi(), None);
+        let mut plain = Vec::new();
+        image.encode_png(&mut plain).unwrap();
+        assert!(pixel_dims(&plain).is_none());
+
+        let print = image.with_dpi(Some(300));
+        assert_eq!(print.dpi(), Some(300));
+        let mut marked = Vec::new();
+        print.encode_png(&mut marked).unwrap();
+        let dims = pixel_dims(&marked).unwrap();
+        assert_eq!((dims.xppu, dims.yppu), (11_811, 11_811));
+        assert_eq!(dims.unit, png::Unit::Meter);
+        // The pixels are unchanged.
+        assert_eq!(decode(&marked).2, decode(&plain).2);
     }
 
     #[test]
