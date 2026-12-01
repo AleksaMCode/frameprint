@@ -8,13 +8,13 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use frameprint_core::barcode::{self, CropMode, Tools};
+use frameprint_core::barcode::{self, CropMode, Method, Options, Tools};
 use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::render;
 use frameprint_core::video::Progress;
 
 /// Turns a video into a movie barcode: every slice of time becomes one
-/// stripe, coloured with the average of its frames.
+/// stripe, coloured with the average or the dominant colour of its frames.
 #[derive(Debug, Parser)]
 #[command(name = "frameprint-cli", bin_name = "frameprint-cli", version)]
 struct Args {
@@ -46,6 +46,11 @@ struct Args {
         help = "ffprobe to use [default: $FRAMEPRINT_FFPROBE, next to this program, or PATH]"
     )]
     ffprobe: Option<PathBuf>,
+
+    /// Stripe colour: the average of all pixels in linear light, or the
+    /// dominant colour found by clustering.
+    #[arg(long, default_value_t = Method::Average, value_name = "average|dominant")]
+    method: Method,
 
     /// Black bars: detect and crop them (auto), keep the whole frame (off), or
     /// crop to WIDTH:HEIGHT:X:Y in source pixels (as stored, before any
@@ -113,20 +118,19 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     };
 
     let mut shown = 0;
-    let barcode = barcode::average_stripes(
-        &tools,
-        &args.input,
-        args.width,
-        args.crop,
-        &mut |progress| {
-            let step = tenths(progress);
-            if step > shown && !args.quiet {
-                shown = step;
-                // Progress is informational; a closed stderr must not stop the work.
-                let _ = writeln!(log, "{}%", step * 10);
-            }
-        },
-    )
+    let options = Options {
+        crop: args.crop,
+        method: args.method,
+        ..Options::new(args.width)
+    };
+    let barcode = barcode::compute(&tools, &args.input, &options, &mut |progress| {
+        let step = tenths(progress);
+        if step > shown && !args.quiet {
+            shown = step;
+            // Progress is informational; a closed stderr must not stop the work.
+            let _ = writeln!(log, "{}%", step * 10);
+        }
+    })
     .with_context(|| format!("could not read {}", args.input.display()))?;
 
     let image = render::strip(&barcode.colours, args.width, args.height)?;
@@ -169,6 +173,16 @@ mod tests {
         assert_eq!((args.ffmpeg, args.ffprobe), (None, None));
         assert!(!args.quiet);
         assert_eq!(args.crop, CropMode::Auto);
+        assert_eq!(args.method, Method::Average);
+    }
+
+    #[test]
+    fn method_option() {
+        let method = |value: &str| parse(&["film.mkv", "-o", "out.png", "--method", value]);
+        assert_eq!(method("dominant").unwrap().method, Method::Dominant);
+        assert_eq!(method("average").unwrap().method, Method::Average);
+        let err = method("median").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
     }
 
     #[test]
@@ -320,6 +334,7 @@ mod tests {
             height: 2,
             ffmpeg: Some(dir.path().join("no-ffmpeg")),
             ffprobe: Some(dir.path().join("no-ffprobe")),
+            method: Method::Average,
             crop: CropMode::Auto,
             quiet: false,
         };

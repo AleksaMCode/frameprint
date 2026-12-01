@@ -548,7 +548,7 @@ fn dark_scenes_do_not_shrink_the_crop() {
 
 #[test]
 fn rotated_videos_use_the_stored_orientation_throughout() {
-    use frameprint_core::barcode::{self, CropMode};
+    use frameprint_core::barcode;
 
     let Some(tools) = tools() else { return };
     // A pillarboxed clip, and the same stream flagged to be shown rotated by
@@ -577,7 +577,13 @@ fn rotated_videos_use_the_stored_orientation_throughout() {
         ffprobe: tools.ffprobe.clone(),
     };
     let make = |clip: &Path| {
-        barcode::average_stripes(&barcode_tools, clip, 12, CropMode::Auto, &mut |_| {}).unwrap()
+        barcode::compute(
+            &barcode_tools,
+            clip,
+            &barcode::Options::new(12),
+            &mut |_| {},
+        )
+        .unwrap()
     };
     let (straight, turned) = (make(&upright), make(&rotated));
     let expected_crop = Crop {

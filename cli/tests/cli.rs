@@ -438,3 +438,68 @@ fn manual_crop_outside_the_frame_is_an_error() {
     );
     assert!(!tools.dir.path().join("barcode.png").exists());
 }
+
+/// 2 s of a moving test pattern in 4:2:0 at 25 fps.
+fn test_pattern(tools: &Tools) -> PathBuf {
+    tools.make_clip(
+        "testsrc-dominant.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=2",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+}
+
+#[test]
+fn dominant_method_keeps_pure_colours_pure() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "red-blue-dominant.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1,format=gbrp",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    );
+    let (_, png) = tools.barcode(&clip, 8, 2, &["--method", "dominant"]);
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    let row = [red, red, red, red, blue, blue, blue, blue];
+    assert_eq!(decode(&png).2, [row, row].concat());
+}
+
+#[test]
+fn dominant_barcode_matches_golden_file_and_differs_from_average() {
+    let Some(tools) = tools() else { return };
+    let clip = test_pattern(&tools);
+    let (_, dominant) = tools.barcode(&clip, 50, 4, &["--method", "dominant"]);
+    let (_, average) = tools.barcode(&clip, 50, 4, &["--method", "average"]);
+    assert_ne!(decode(&dominant).2, decode(&average).2);
+    assert_golden("testsrc2-dominant-50x4.png", &dominant);
+}
+
+#[test]
+fn dominant_barcode_is_identical_on_every_run() {
+    let Some(tools) = tools() else { return };
+    let clip = test_pattern(&tools);
+    let (_, first) = tools.barcode(&clip, 50, 4, &["--method", "dominant"]);
+    let (_, second) = tools.barcode(&clip, 50, 4, &["--method", "dominant"]);
+    assert!(first == second, "two runs gave different PNGs");
+}
