@@ -2,7 +2,7 @@
 
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
-[![Rust 1.100.0](https://img.shields.io/badge/rust-1.100.0-B7410E.svg)](https://releases.rs/docs/1.100.0/)
+[![Rust 1.100.1](https://img.shields.io/badge/rust-1.100.1-B7410E.svg)](https://releases.rs/docs/1.100.1/)
 [![Code style: rustfmt](https://img.shields.io/badge/code%20style%20-rustfmt-e3773e.svg)](https://rust-lang.github.io/rustfmt)
 ![](https://img.shields.io/github/v/release/AleksaMCode/frameprint)
 [![CI](https://github.com/AleksaMCode/frameprint/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AleksaMCode/frameprint/actions/workflows/ci.yml)
