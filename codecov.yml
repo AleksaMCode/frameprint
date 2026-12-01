@@ -1,0 +1,9 @@
+coverage:
+  status:
+    project:
+      default:
+        target: 90%
+    # Coverage of the changed lines is reported but never fails a pull request.
+    patch:
+      default:
+        informational: true

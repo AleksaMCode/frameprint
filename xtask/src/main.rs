@@ -1,8 +1,9 @@
 //! Development tasks for frameprint, run with `cargo xtask <task>`.
-//!
-//! `fetch-ffmpeg` is listed but not implemented yet.
+
+mod ffmpeg;
 
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -21,16 +22,30 @@ fn main() -> ExitCode {
         }
     };
 
+    execute(&task, workspace_root())
+}
+
+/// Runs `task` for the workspace at `root`.
+fn execute(task: &Task, root: &Path) -> ExitCode {
     match task {
         Task::Help => {
             println!("{}", usage());
             ExitCode::SUCCESS
         }
-        Task::FetchFfmpeg => {
-            eprintln!("fetch-ffmpeg is not implemented yet");
-            ExitCode::FAILURE
-        }
+        Task::FetchFfmpeg => match ffmpeg::run(root) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("error: {err:#}");
+                ExitCode::FAILURE
+            }
+        },
     }
+}
+
+/// The workspace root: the folder above `xtask/`.
+fn workspace_root() -> &'static Path {
+    let xtask_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    xtask_dir.parent().unwrap_or(xtask_dir)
 }
 
 /// Converts raw arguments to strings, rejecting any that are not valid Unicode
@@ -45,10 +60,14 @@ fn to_strings(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, S
 }
 
 fn parse(args: &[String]) -> Result<Task, String> {
-    match args.first().map(String::as_str) {
-        None | Some("help" | "-h" | "--help") => Ok(Task::Help),
-        Some("fetch-ffmpeg") => Ok(Task::FetchFfmpeg),
-        Some(other) => Err(format!("unknown task {other:?}")),
+    let task = match args.first().map(String::as_str) {
+        None | Some("help" | "-h" | "--help") => Task::Help,
+        Some("fetch-ffmpeg") => Task::FetchFfmpeg,
+        Some(other) => return Err(format!("unknown task {other:?}")),
+    };
+    match args.get(1) {
+        Some(extra) => Err(format!("unexpected argument {extra:?}")),
+        None => Ok(task),
     }
 }
 
@@ -72,6 +91,8 @@ mod tests {
     #[test]
     fn no_task_means_help() {
         assert_eq!(parse(&args(&[])), Ok(Task::Help));
+        assert_eq!(parse(&args(&["help"])), Ok(Task::Help));
+        assert_eq!(parse(&args(&["-h"])), Ok(Task::Help));
         assert_eq!(parse(&args(&["--help"])), Ok(Task::Help));
     }
 
@@ -82,7 +103,19 @@ mod tests {
 
     #[test]
     fn unknown_task_is_an_error() {
-        assert!(parse(&args(&["deploy"])).is_err());
+        assert_eq!(
+            parse(&args(&["deploy"])),
+            Err("unknown task \"deploy\"".to_owned())
+        );
+    }
+
+    #[test]
+    fn extra_arguments_are_an_error() {
+        assert_eq!(
+            parse(&args(&["fetch-ffmpeg", "--force"])),
+            Err("unexpected argument \"--force\"".to_owned())
+        );
+        assert!(parse(&args(&["help", "x"])).is_err());
     }
 
     #[test]
@@ -90,6 +123,25 @@ mod tests {
         let text = usage();
         assert!(text.contains("fetch-ffmpeg"));
         assert!(text.contains("help"));
+    }
+
+    #[test]
+    fn execute_help_succeeds() {
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(execute(&Task::Help, dir.path()), ExitCode::SUCCESS);
+    }
+
+    #[test]
+    fn execute_fetch_ffmpeg_fails_cleanly_without_a_pins_file() {
+        // An empty folder has no xtask/ffmpeg.toml, so the task stops with an
+        // error before any download.
+        let dir = tempfile::TempDir::new().unwrap();
+        assert_eq!(execute(&Task::FetchFfmpeg, dir.path()), ExitCode::FAILURE);
+    }
+
+    #[test]
+    fn workspace_root_contains_the_pins_file() {
+        assert!(ffmpeg::under(workspace_root(), ffmpeg::PINS_FILE).is_file());
     }
 
     /// "a" followed by a byte sequence that is not valid Unicode on this OS.

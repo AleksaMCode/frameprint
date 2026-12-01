@@ -55,10 +55,16 @@ fn help_succeeds_and_lists_tasks() {
 }
 
 #[test]
-fn fetch_ffmpeg_reports_not_implemented() {
-    let output = run(&["fetch-ffmpeg"]);
+fn fetch_ffmpeg_rejects_extra_arguments() {
+    let output = run(&["fetch-ffmpeg", "--force"]);
     assert_eq!(output.status.code(), Some(1_i32));
-    assert!(stderr(&output).contains("not implemented yet"));
+    assert_eq!(stdout(&output), "");
+    let err = stderr(&output);
+    assert!(
+        err.contains("error: unexpected argument \"--force\""),
+        "{err}"
+    );
+    assert!(err.contains("Usage: cargo xtask"), "{err}");
 }
 
 #[test]

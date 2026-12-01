@@ -1,0 +1,48 @@
+name: Audit
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # New advisories are published without any change to this repository, so also check once a week: Mondays at 06:00 UTC.
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  audit:
+    name: Dependency audit
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      # Compiling cargo-audit takes a few minutes, so keep the binary between
+      # runs. The key changes when the pinned versions change.
+      - name: Cache cargo-audit
+        id: cache-cargo-audit
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-audit
+          key: cargo-audit-${{ runner.os }}-${{ hashFiles('Makefile', 'rust-toolchain.toml') }}
+
+      - name: Install cargo-audit
+        if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
+        run: make audit-tools
+
+      - name: Audit dependencies
+        run: make audit
