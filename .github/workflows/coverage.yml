@@ -1,0 +1,68 @@
+name: Coverage
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  MIN_LINE_COVERAGE: 80
+
+jobs:
+  coverage:
+    name: Test coverage
+    # Pinned runner image (not ubuntu-latest) so the OS only changes when we bump it.
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      # Compiling cargo-llvm-cov takes a few minutes, so keep the binary between
+      # runs. The key changes when the pinned versions change.
+      - name: Cache cargo-llvm-cov
+        id: cache-cargo-llvm-cov
+        uses: actions/cache@v6
+        with:
+          path: ~/.cargo/bin/cargo-llvm-cov
+          key: cargo-llvm-cov-${{ runner.os }}-${{ hashFiles('Makefile', 'rust-toolchain.toml') }}
+
+      - name: Install llvm-tools
+        run: rustup component add llvm-tools-preview
+
+      - name: Install cargo-llvm-cov
+        if: steps.cache-cargo-llvm-cov.outputs.cache-hit != 'true'
+        run: make coverage-tools
+
+      - name: Cache dependencies and build output
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run tests with coverage
+        run: make coverage
+
+      - name: Write the lcov report and check the threshold
+        run: >
+          cargo llvm-cov report
+          --lcov --output-path lcov.info
+          --fail-under-lines "$MIN_LINE_COVERAGE"
+
+      - name: Upload the report to Codecov
+        if: ${{ !cancelled() && env.CODECOV_TOKEN != '' }}
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+        uses: codecov/codecov-action@v7
+        with:
+          token: ${{ env.CODECOV_TOKEN }}
+          files: lcov.info
+          disable_search: true
+          fail_ci_if_error: true

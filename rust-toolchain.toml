@@ -1,0 +1,6 @@
+# Pinned so every machine and CI build with the same compiler, keeping output
+# byte-identical everywhere. Bump deliberately.
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

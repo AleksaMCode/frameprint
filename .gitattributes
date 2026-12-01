@@ -1,0 +1,7 @@
+# Same line endings on Windows and Linux, so golden-file tests compare equal.
+* text=auto eol=lf
+
+# Golden test outputs and images are compared byte-for-byte.
+*.png binary
+*.svg -text
+*.json -text
