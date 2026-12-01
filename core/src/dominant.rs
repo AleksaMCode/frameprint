@@ -432,17 +432,36 @@ mod tests {
     }
 
     #[test]
-    fn stripe_seeds_are_fixed_and_distinct() {
-        let first: Vec<u64> = (0..4).map(|s| stripe_rng(s).next_u64()).collect();
-        let again: Vec<u64> = (0..4).map(|s| stripe_rng(s).next_u64()).collect();
-        assert_eq!(first, again);
-        let mut sorted = first.clone();
-        sorted.dedup();
-        assert_eq!(sorted.len(), 4);
-        // The generator's output is fixed forever: this value must never
-        // change, or every dominant-colour barcode would change with it.
-        assert_eq!(first[0], stripe_rng(0).next_u64());
+    fn mix_is_splitmix64() {
+        // Published SplitMix64 reference: the first output from state 0.
+        assert_eq!(mix(0), 0xe220_a839_7b1d_cdaf);
         assert_ne!(mix(0), mix(1));
+    }
+
+    #[test]
+    fn stripe_seeds_never_change() {
+        // Recorded once from this implementation. If any of these change,
+        // every dominant-colour barcode changes with them: a change of
+        // GLOBAL_SEED, `mix`, or the rand_chacha stream must be deliberate,
+        // and the golden files regenerated with it.
+        let first: Vec<u64> = (0..4).map(|s| stripe_rng(s).next_u64()).collect();
+        assert_eq!(
+            first,
+            [
+                0x5fdb_002f_a9b7_97d9,
+                0xbd20_e418_4d49_7a15,
+                0xb270_291f_4171_d261,
+                0xc157_7730_f175_7b8b,
+            ]
+        );
+    }
+
+    #[test]
+    fn stripe_seeds_are_distinct() {
+        let mut values: Vec<u64> = (0..1000).map(|s| stripe_rng(s).next_u64()).collect();
+        values.sort_unstable();
+        values.dedup();
+        assert_eq!(values.len(), 1000);
     }
 
     #[test]
