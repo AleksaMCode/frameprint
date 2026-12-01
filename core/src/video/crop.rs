@@ -221,14 +221,38 @@ fn reduction(width: u32, height: u32) -> u32 {
     width.max(height).div_ceil(MAX_ANALYSIS_SIDE).max(1)
 }
 
-/// Scales a crop found at a reduced size back up to the full frame.
-fn scale_up(crop: Crop, factor: u32) -> Crop {
+/// Maps a crop found in a `reduced` frame back to the `full` frame (both as
+/// width, height).
+///
+/// Each axis uses its own exact ratio `full / reduced`, which is not a whole
+/// number when the full side is not a multiple of the reduction (5001 px
+/// analysed at 2500). The start edge is rounded down and the end edge up, so
+/// the result always contains every source pixel the reduced box covered and
+/// never cuts a picture row or column.
+fn scale_up(crop: Crop, reduced: (u32, u32), full: (u32, u32)) -> Crop {
+    let (x, width) = scale_axis(crop.x, crop.width, reduced.0, full.0);
+    let (y, height) = scale_axis(crop.y, crop.height, reduced.1, full.1);
     Crop {
-        width: crop.width.saturating_mul(factor),
-        height: crop.height.saturating_mul(factor),
-        x: crop.x.saturating_mul(factor),
-        y: crop.y.saturating_mul(factor),
+        width,
+        height,
+        x,
+        y,
     }
+}
+
+/// One axis of [`scale_up`]: start and length in the full frame.
+fn scale_axis(start: u32, length: u32, reduced: u32, full: u32) -> (u32, u32) {
+    if reduced == 0 {
+        return (start, length);
+    }
+    let (reduced, full_side) = (u64::from(reduced), u64::from(full));
+    let end = u64::from(start) + u64::from(length);
+    let full_start = (u64::from(start) * full_side / reduced).min(full_side);
+    let full_end = (end * full_side).div_ceil(reduced).min(full_side);
+    (
+        u32::try_from(full_start).unwrap_or(full),
+        u32::try_from(full_end - full_start.min(full_end)).unwrap_or(0),
+    )
 }
 
 /// Decodes one sample and returns the union of its frames' picture boxes.
@@ -239,10 +263,11 @@ fn sample(
     start_ms: u64,
 ) -> Result<Option<Crop>, Error> {
     let factor = reduction(info.width, info.height);
+    let reduced = ((info.width / factor).max(1), (info.height / factor).max(1));
     let request = FrameRequest {
         input: input.to_path_buf(),
-        width: (info.width / factor).max(1),
-        height: (info.height / factor).max(1),
+        width: reduced.0,
+        height: reduced.1,
         frame_rate: info.frame_rate,
         crop: None,
         start_ms: Some(start_ms),
@@ -254,7 +279,7 @@ fn sample(
             found = Some(found.map_or(picture, |so_far| so_far.union(picture)));
         }
     }
-    Ok(found.map(|crop| scale_up(crop, factor)))
+    Ok(found.map(|crop| scale_up(crop, reduced, (info.width, info.height))))
 }
 
 /// Finds black bars in `input` and returns the crop that removes them, or
@@ -518,10 +543,64 @@ mod tests {
         assert_eq!(reduction(7680, 4320), 2);
         assert_eq!(reduction(12_288, 6480), 3);
         assert_eq!(reduction(0, 0), 1);
+    }
+
+    #[test]
+    fn scaling_up_by_an_exact_factor_is_exact() {
         assert_eq!(
-            scale_up(crop(3840, 1608, 0, 276), 2),
+            scale_up(crop(3840, 1608, 0, 276), (3840, 2160), (7680, 4320)),
             crop(7680, 3216, 0, 552)
         );
+        assert_eq!(
+            scale_up(crop(2000, 900, 250, 0), (2500, 900), (5000, 900)),
+            crop(4000, 900, 500, 0)
+        );
+    }
+
+    #[test]
+    fn scaling_up_with_an_uneven_ratio_keeps_the_far_edge() {
+        // 5001 px analysed at 2500: [250, 2250) is really [500.1, 4500.9),
+        // so the crop must reach source column 4500 inclusive.
+        let scaled = scale_up(crop(2000, 900, 250, 0), (2500, 900), (5001, 900));
+        assert_eq!(scaled, crop(4001, 900, 500, 0));
+        // Multiplying by the whole factor 2 would end at 4500, cutting it.
+        assert_eq!(scaled.x + scaled.width, 4501);
+        // Height uses its own ratio: [101, 1101) × 4321/2160 is
+        // [202.05, 2202.5), so rows 202 to 2202.
+        let tall = scale_up(crop(10, 1000, 0, 101), (10, 2160), (10, 4321));
+        assert_eq!(tall, crop(10, 2001, 0, 202));
+    }
+
+    #[test]
+    fn scaling_up_the_whole_frame_gives_the_whole_frame() {
+        assert_eq!(
+            scale_up(crop(2500, 1406, 0, 0), (2500, 1406), (5001, 2813)),
+            crop(5001, 2813, 0, 0)
+        );
+        // Same size: unchanged.
+        assert_eq!(
+            scale_up(crop(1440, 1080, 240, 0), (1920, 1080), (1920, 1080)),
+            crop(1440, 1080, 240, 0)
+        );
+    }
+
+    #[test]
+    fn scaled_crop_always_contains_the_exact_source_interval() {
+        // For every reduced interval, the mapped one covers the real
+        // [start × ratio, end × ratio) and stays inside the frame.
+        let (reduced, full) = (37_u32, 101_u32);
+        for start in 0..reduced {
+            for length in 1..=(reduced - start) {
+                let (x, width) = scale_axis(start, length, reduced, full);
+                let end = x + width;
+                assert!(u64::from(x) * u64::from(reduced) <= u64::from(start) * u64::from(full));
+                assert!(
+                    u64::from(end) * u64::from(reduced)
+                        >= u64::from(start + length) * u64::from(full)
+                );
+                assert!(end <= full);
+            }
+        }
     }
 
     #[test]
