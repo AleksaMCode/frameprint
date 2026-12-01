@@ -8,10 +8,10 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
-use frameprint_core::barcode::{self, CropMode, Method, Options, Tools};
+use frameprint_core::barcode::{self, CropMode, Method, Mode, Options, Tools};
 use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
-use frameprint_core::render;
+use frameprint_core::render::{self, Size};
 use frameprint_core::video::Progress;
 
 /// Turns a video into a movie barcode: every slice of time becomes one
@@ -26,13 +26,36 @@ struct Args {
     #[arg(short, long, value_name = "PNG")]
     output: PathBuf,
 
-    /// Image width in pixels; also the number of stripes.
-    #[arg(long, default_value_t = 1920, value_parser = side())]
-    width: u32,
+    #[arg(
+        long,
+        value_name = "PRESET|WxH",
+        conflicts_with_all = ["width", "height"],
+        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT [default: hd]"
+    )]
+    size: Option<Size>,
 
-    /// Image height in pixels.
-    #[arg(long, default_value_t = 1080, value_parser = side())]
-    height: u32,
+    /// Image width in pixels, instead of --size [default: 1920]
+    #[arg(long, value_parser = side())]
+    width: Option<u32>,
+
+    /// Image height in pixels, instead of --size [default: 1080]
+    #[arg(long, value_parser = side())]
+    height: Option<u32>,
+
+    /// Number of stripes, each one slice of time; they are stretched or
+    /// sampled to fit the width [default: the image width]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=MAX_STRIPES))]
+    stripes: Option<u32>,
+
+    /// Print resolution stored in the PNG, in dots per inch [default: 300
+    /// for a3 and a2, none otherwise]
+    #[arg(long, value_name = "DPI", value_parser = clap::value_parser!(u32).range(1..=10_000))]
+    dpi: Option<u32>,
+
+    /// Quick preview: decode keyframes only, one per stripe. Much faster, but
+    /// each stripe shows a single frame.
+    #[arg(long)]
+    quick: bool,
 
     #[arg(
         long,
@@ -73,6 +96,9 @@ struct Args {
     quiet: bool,
 }
 
+/// Most stripes accepted.
+const MAX_STRIPES: i64 = 100_000;
+
 /// Accepted image sides: 1 to the renderer's limit.
 fn side() -> clap::builder::RangedI64ValueParser<u32> {
     clap::value_parser!(u32).range(1..=i64::from(render::MAX_SIDE))
@@ -89,7 +115,8 @@ fn parse_args(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
 ) -> Result<Args, clap::Error> {
     let parsed = Args::try_parse_from(args)?;
-    render::check_size(parsed.width, parsed.height)
+    let size = parsed.image_size();
+    render::check_size(size.width, size.height)
         .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
     if parsed.method != Method::Dominant && (parsed.k.is_some() || parsed.vibrance.is_some()) {
         return Err(Args::command().error(
@@ -105,6 +132,25 @@ fn parse_args(
 }
 
 impl Args {
+    /// The image size: --size, or --width and --height (each defaulting to
+    /// HD), with --dpi overriding the preset's print resolution.
+    fn image_size(&self) -> Size {
+        let size = self.size.unwrap_or(Size {
+            width: self.width.unwrap_or(Size::HD.width),
+            height: self.height.unwrap_or(Size::HD.height),
+            dpi: None,
+        });
+        Size {
+            dpi: self.dpi.or(size.dpi),
+            ..size
+        }
+    }
+
+    /// Number of stripes: --stripes, or one per pixel of width.
+    fn stripe_count(&self) -> u32 {
+        self.stripes.unwrap_or(self.image_size().width)
+    }
+
     /// The dominant-colour settings, with defaults for options not given.
     fn dominant_settings(&self) -> dominant::Settings {
         dominant::Settings {
@@ -148,11 +194,13 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     };
 
     let mut shown = 0;
+    let size = args.image_size();
     let options = Options {
         crop: args.crop,
         method: args.method,
         dominant: args.dominant_settings(),
-        ..Options::new(args.width)
+        mode: if args.quick { Mode::Quick } else { Mode::Full },
+        ..Options::new(args.stripe_count())
     };
     let barcode = barcode::compute(&tools, &args.input, &options, &mut |progress| {
         let step = tenths(progress);
@@ -164,16 +212,20 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     })
     .with_context(|| format!("could not read {}", args.input.display()))?;
 
-    let image = render::strip(&barcode.colours, args.width, args.height)?;
+    let image = render::strip(&barcode.colours, size.width, size.height)?.with_dpi(size.dpi);
     image.save_png(&args.output)?;
     let crop = barcode
         .crop
         .map_or_else(|| "no crop".to_owned(), |crop| format!("crop {crop}"));
+    let dpi = size
+        .dpi
+        .map_or_else(String::new, |dpi| format!(", {dpi} DPI"));
+    let quick = if args.quick { ", quick preview" } else { "" };
     Ok(format!(
-        "Wrote {} ({}x{}, {} stripes, {crop})",
+        "Wrote {} ({}x{}{dpi}, {} stripes, {crop}{quick})",
         args.output.display(),
-        args.width,
-        args.height,
+        size.width,
+        size.height,
         barcode.colours.len()
     ))
 }
@@ -200,7 +252,9 @@ mod tests {
         let args = parse(&["film.mkv", "-o", "out.png"]).unwrap();
         assert_eq!(args.input, PathBuf::from("film.mkv"));
         assert_eq!(args.output, PathBuf::from("out.png"));
-        assert_eq!((args.width, args.height), (1920, 1080));
+        assert_eq!(args.image_size(), Size::HD);
+        assert_eq!(args.stripe_count(), 1920);
+        assert!(!args.quick);
         assert_eq!((args.ffmpeg, args.ffprobe), (None, None));
         assert!(!args.quiet);
         assert_eq!(args.crop, CropMode::Auto);
@@ -296,9 +350,93 @@ mod tests {
             "/opt/ffprobe",
         ])
         .unwrap();
-        assert_eq!((args.width, args.height), (3840, 200));
+        assert_eq!(
+            args.image_size(),
+            Size {
+                width: 3840,
+                height: 200,
+                dpi: None
+            }
+        );
         assert_eq!(args.ffmpeg, Some(PathBuf::from("/opt/ffmpeg")));
         assert_eq!(args.ffprobe, Some(PathBuf::from("/opt/ffprobe")));
+    }
+
+    #[test]
+    fn size_presets_and_custom_sizes() {
+        let size = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png"];
+            args.extend_from_slice(extra);
+            parse(&args).map(|a| (a.image_size(), a.stripe_count()))
+        };
+        assert_eq!(size(&["--size", "4k"]).unwrap(), (Size::UHD_4K, 3840));
+        assert_eq!(size(&["--size", "a3"]).unwrap(), (Size::A3, 4961));
+        assert_eq!(size(&["--size", "A2"]).unwrap(), (Size::A2, 7016));
+        let custom = Size {
+            width: 1200,
+            height: 300,
+            dpi: None,
+        };
+        assert_eq!(size(&["--size", "1200x300"]).unwrap(), (custom, 1200));
+        // --width alone keeps the default height, and the other way round.
+        assert_eq!(size(&["--width", "800"]).unwrap().0.height, 1080);
+        assert_eq!(size(&["--height", "200"]).unwrap().0.width, 1920);
+        // --dpi sets or overrides the print resolution.
+        assert_eq!(
+            size(&["--size", "a3", "--dpi", "150"]).unwrap().0.dpi,
+            Some(150)
+        );
+        assert_eq!(size(&["--dpi", "300"]).unwrap().0.dpi, Some(300));
+        // A custom size that is too large is caught after parsing.
+        let err = size(&["--size", "20000x6000"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+        for bad in [["--size", "huge"], ["--dpi", "0"], ["--stripes", "0"]] {
+            assert_eq!(
+                size(&bad).unwrap_err().kind(),
+                ErrorKind::ValueValidation,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn size_conflicts_with_width_and_height() {
+        for extra in [["--width", "800"], ["--height", "200"]] {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--size", "4k"];
+            args.extend_from_slice(&extra);
+            assert_eq!(
+                parse(&args).unwrap_err().kind(),
+                ErrorKind::ArgumentConflict,
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stripes_are_separate_from_width() {
+        let args = parse(&[
+            "film.mkv",
+            "-o",
+            "out.png",
+            "--stripes",
+            "240",
+            "--size",
+            "a2",
+        ])
+        .unwrap();
+        assert_eq!(args.stripe_count(), 240);
+        assert_eq!(args.image_size().width, 7016);
+        assert!(parse(&["f", "-o", "o", "--stripes", "100000"]).is_ok());
+        assert!(parse(&["f", "-o", "o", "--stripes", "100001"]).is_err());
+    }
+
+    #[test]
+    fn quick_flag() {
+        assert!(
+            parse(&["film.mkv", "-o", "out.png", "--quick"])
+                .unwrap()
+                .quick
+        );
     }
 
     #[test]
@@ -410,8 +548,12 @@ mod tests {
         let args = Args {
             input: dir.path().join("film.mkv"),
             output: dir.path().join("out.png"),
-            width: 8,
-            height: 2,
+            size: None,
+            width: Some(8),
+            height: Some(2),
+            stripes: None,
+            dpi: None,
+            quick: false,
             ffmpeg: Some(dir.path().join("no-ffmpeg")),
             ffprobe: Some(dir.path().join("no-ffprobe")),
             method: Method::Average,

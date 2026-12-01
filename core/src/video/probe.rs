@@ -49,7 +49,10 @@ pub struct VideoInfo {
     pub height: u32,
     /// Frame rate: the average rate if known, otherwise the stream's base rate.
     pub frame_rate: Rational,
-    /// Duration in seconds, always positive.
+    /// Length of the video's timeline in seconds, always positive. It is
+    /// measured from the start of the file, as FFmpeg decodes it: a video
+    /// that starts after the file (for example after its audio) includes
+    /// that delay, during which its first frame is shown.
     pub duration: f64,
     /// Frame count stored in the container, if any. Often missing or rough.
     pub frame_count: Option<u64>,
@@ -68,6 +71,17 @@ impl VideoInfo {
         let frames = frames as u64;
         frames.max(1)
     }
+
+    /// The duration in whole milliseconds, at least 1.
+    pub fn duration_ms(&self) -> u64 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the duration is positive and finite; `as` saturates huge values"
+        )]
+        let ms = (self.duration * 1000.0_f64).round() as u64;
+        ms.max(1)
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -85,11 +99,27 @@ struct ProbeStream {
     r_frame_rate: Option<String>,
     nb_frames: Option<String>,
     duration: Option<String>,
+    start_time: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ProbeFormat {
     duration: Option<String>,
+    start_time: Option<String>,
+}
+
+/// A finite number of seconds from ffprobe, which writes `N/A` when unknown.
+fn seconds(text: Option<&str>) -> Option<f64> {
+    text?.trim().parse::<f64>().ok().filter(|s| s.is_finite())
+}
+
+/// How long after the file's start a stream starts, in seconds: 0 when
+/// either time is unknown, never negative.
+fn delay(stream_start: Option<&str>, file_start: Option<&str>) -> f64 {
+    match (seconds(stream_start), seconds(file_start)) {
+        (Some(stream), Some(file)) => (stream - file).max(0.0_f64),
+        _ => 0.0_f64,
+    }
 }
 
 /// Runs `ffprobe` on `input` and returns its first real video stream.
@@ -126,7 +156,7 @@ fn probe_args(input: &Path) -> Result<Vec<std::ffi::OsString>, Error> {
         "-select_streams",
         "V:0",
         "-show_entries",
-        "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration:format=duration",
+        "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time:\n         format=duration,start_time",
         "-of",
         "json",
     ]
@@ -169,17 +199,21 @@ pub fn parse_probe_output(json: &str, input: &Path) -> Result<VideoInfo, Error> 
         .flatten()
         .find_map(|rate| Rational::parse(rate))
         .ok_or_else(|| bad("unknown frame rate"))?;
+    let format = output.format.unwrap_or(ProbeFormat {
+        duration: None,
+        start_time: None,
+    });
     // The stream's own duration is preferred: the container's may include a
-    // longer audio track.
-    let duration = [
-        stream.duration.as_deref(),
-        output.format.and_then(|f| f.duration).as_deref(),
-    ]
-    .into_iter()
-    .flatten()
-    .filter_map(|text| text.trim().parse::<f64>().ok())
-    .find(|seconds| seconds.is_finite() && *seconds > 0.0_f64)
-    .ok_or_else(|| bad("unknown duration"))?;
+    // longer audio track. It starts at the stream's start, though, which can
+    // be later than the file's (MP4 keeps such a delay in an edit list), so
+    // the delay is added back. The container's duration already starts at
+    // the file's start.
+    let duration = match seconds(stream.duration.as_deref()).filter(|d| *d > 0.0_f64) {
+        Some(own) => own + delay(stream.start_time.as_deref(), format.start_time.as_deref()),
+        None => seconds(format.duration.as_deref())
+            .filter(|d| *d > 0.0_f64)
+            .ok_or_else(|| bad("unknown duration"))?,
+    };
     let frame_count = stream.nb_frames.and_then(|n| n.trim().parse().ok());
 
     Ok(VideoInfo {
@@ -275,6 +309,59 @@ mod tests {
         assert!((parse(&json).unwrap().duration - 2.0).abs() < 1e-12);
     }
 
+    /// A video that starts 0.5 s into a file whose audio starts at 0.
+    const DELAYED_MP4: &str = r#"{
+        "streams": [{"width": 160, "height": 90, "avg_frame_rate": "24/1", "nb_frames": "36",
+                     "start_time": "0.500000", "duration": "1.500000"}],
+        "format": {"start_time": "0.000000", "duration": "2.000000"}
+    }"#;
+
+    #[test]
+    fn a_delayed_stream_includes_its_delay() {
+        let info = parse(DELAYED_MP4).unwrap();
+        assert!((info.duration - 2.0).abs() < 1e-12, "{info:?}");
+        assert_eq!(info.expected_frames(), 48);
+        // A later-starting file (nothing before the video) has no delay.
+        let alone = DELAYED_MP4
+            .replace(r#""start_time": "0.000000""#, r#""start_time": "0.500000""#)
+            .replace(r#""duration": "2.000000""#, r#""duration": "1.500000""#);
+        assert!((parse(&alone).unwrap().duration - 1.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unknown_or_odd_start_times_add_no_delay() {
+        for (stream, file) in [
+            ("N/A", "0.000000"),
+            ("0.500000", "N/A"),
+            ("0.500000", "1.000000"),
+            ("nan", "0"),
+        ] {
+            let json = DELAYED_MP4
+                .replace(
+                    r#""start_time": "0.500000""#,
+                    &format!(r#""start_time": "{stream}""#),
+                )
+                .replace(
+                    r#""start_time": "0.000000""#,
+                    &format!(r#""start_time": "{file}""#),
+                );
+            assert!(
+                (parse(&json).unwrap().duration - 1.5).abs() < 1e-12,
+                "{stream} {file}"
+            );
+        }
+        assert!((delay(None, Some("0")) - 0.0).abs() < 1e-12);
+        assert!((delay(Some("1.25"), Some("0.25")) - 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn the_container_duration_is_not_given_the_delay() {
+        // Without its own duration the container's is used as it is: it
+        // already runs from the file's start.
+        let json = DELAYED_MP4.replace(r#""duration": "1.500000""#, r#""duration": "N/A""#);
+        assert!((parse(&json).unwrap().duration - 2.0).abs() < 1e-12);
+    }
+
     #[test]
     fn unknown_average_rate_falls_back_to_base_rate() {
         let json = MKV.replace(r#""avg_frame_rate": "24/1""#, r#""avg_frame_rate": "0/0""#);
@@ -346,6 +433,21 @@ mod tests {
         assert_eq!(info(2.03).expected_frames(), 49);
         assert_eq!(info(0.001).expected_frames(), 1);
         assert_eq!(info(7200.0).expected_frames(), 172_800);
+    }
+
+    #[test]
+    fn duration_in_whole_milliseconds() {
+        let info = |duration: f64| VideoInfo {
+            width: 1,
+            height: 1,
+            frame_rate: Rational { num: 24, den: 1 },
+            duration,
+            frame_count: None,
+        };
+        assert_eq!(info(2.0).duration_ms(), 2000);
+        assert_eq!(info(1.0004).duration_ms(), 1000);
+        assert_eq!(info(1.0005).duration_ms(), 1001);
+        assert_eq!(info(0.0001).duration_ms(), 1);
     }
 
     #[test]

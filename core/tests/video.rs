@@ -120,6 +120,7 @@ fn request(input: &Path, info: &VideoInfo, width: u32, height: u32) -> FrameRequ
         crop: None,
         start_ms: None,
         frame_limit: None,
+        keyframes_only: None,
     }
 }
 
@@ -374,6 +375,7 @@ fn a_file_that_is_not_a_video_is_reported() {
         crop: None,
         start_ms: None,
         frame_limit: None,
+        keyframes_only: None,
     };
     let results: Vec<_> = read_frames(&tools.ffmpeg, &request).unwrap().collect();
     assert_eq!(results.len(), 1);
@@ -595,4 +597,327 @@ fn rotated_videos_use_the_stored_orientation_throughout() {
     assert_eq!(straight.crop, Some(expected_crop));
     assert_eq!(turned.crop, Some(expected_crop));
     assert_eq!(turned.colours, straight.colours);
+}
+
+/// 1 s of red then 1 s of blue at 24 fps, MPEG-4 with a keyframe every
+/// `gop` frames and no extra keyframe at the cut.
+fn red_blue_mpeg4(tools: &Tools, name: &str, gop: &str) -> PathBuf {
+    tools.make_clip(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "mpeg4",
+            "-g",
+            gop,
+            "-sc_threshold",
+            "1000000000",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    )
+}
+
+/// Runs the barcode in `mode` and returns the colours and how many frames
+/// were decoded.
+fn barcode_in(
+    tools: &Tools,
+    clip: &Path,
+    mode: frameprint_core::barcode::Mode,
+) -> (Vec<Srgb8>, u64) {
+    use frameprint_core::barcode::{self, Options};
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    let options = Options {
+        mode,
+        ..Options::new(8)
+    };
+    let mut frames = 0;
+    let result = barcode::compute(&barcode_tools, clip, &options, &mut |progress| {
+        frames = progress.frames_done;
+    })
+    .unwrap();
+    (result.colours, frames)
+}
+
+fn reddish(colour: Srgb8) -> bool {
+    colour.r > 200 && colour.b < 60
+}
+
+fn bluish(colour: Srgb8) -> bool {
+    colour.b > 200 && colour.r < 60
+}
+
+#[test]
+fn quick_mode_decodes_keyframes_only() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // A single keyframe, at the start: everything after it is a predicted
+    // frame, so a keyframes-only decode never sees the blue second.
+    let clip = red_blue_mpeg4(&tools, "one-keyframe.mp4", "1000");
+    let (full, full_frames) = barcode_in(&tools, &clip, Mode::Full);
+    assert!(full[..4].iter().all(|&c| reddish(c)), "{full:?}");
+    assert!(full[4..].iter().all(|&c| bluish(c)), "{full:?}");
+    assert_eq!(full_frames, 48);
+
+    let (quick, quick_frames) = barcode_in(&tools, &clip, Mode::Quick);
+    assert!(quick.iter().all(|&c| reddish(c)), "{quick:?}");
+    assert_eq!(quick_frames, 8, "one frame per stripe");
+}
+
+#[test]
+fn quick_mode_holds_each_keyframe_until_the_next() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // Keyframes at 0 s (red) and 1 s (blue).
+    let clip = red_blue_mpeg4(&tools, "two-keyframes.mp4", "24");
+    let (quick, frames) = barcode_in(&tools, &clip, Mode::Quick);
+    assert!(quick[..4].iter().all(|&c| reddish(c)), "{quick:?}");
+    assert!(quick[4..].iter().all(|&c| bluish(c)), "{quick:?}");
+    assert_eq!(frames, 8);
+}
+
+#[test]
+fn crop_is_found_when_samples_fall_after_the_last_keyframe() {
+    let Some(tools) = tools() else { return };
+    // Letterboxed, with a single keyframe at the start: every sample point
+    // lies after the last keyframe.
+    let clip = tools.make_clip(
+        "letterbox-one-keyframe.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x136:r=24:d=2,pad=320:180:0:22:black",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let found = detect_crop(&tools.ffmpeg, &clip, &info)
+        .unwrap()
+        .expect("the bars must be found");
+    // Lossy coding can blur the picture edge by a row.
+    assert_eq!((found.x, found.width), (0, 320));
+    assert!((21..=22).contains(&found.y), "{found}");
+    assert!((136..=138).contains(&found.height), "{found}");
+}
+
+#[test]
+fn quick_stripes_never_show_a_later_keyframe() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // Keyframes at 0 s (red) and 1/3 s (blue). With 8 stripes over 2 s the
+    // stripe times are 0, 0.25, 0.5, ...: the 0.25 s stripe must still be
+    // red, because blue only starts after it.
+    let clip = tools.make_clip(
+        "keyframe-at-a-third.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=0.3333333",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1.6666667",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "mpeg4",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,8)",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let (quick, frames) = barcode_in(&tools, &clip, Mode::Quick);
+    assert_eq!(frames, 8);
+    assert!(quick[..2].iter().all(|&c| reddish(c)), "{quick:?}");
+    assert!(quick[2..].iter().all(|&c| bluish(c)), "{quick:?}");
+}
+
+#[test]
+fn a_video_starting_after_its_audio_keeps_its_timing() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // Silent audio from 0 s; video from 0.6 s, red until 1.5 s, then blue.
+    // Stripe times 0, 0.25, ..., 1.75: before the video starts the first
+    // frame is repeated, so stripes 0 to 5 are red and 6 and 7 blue.
+    let clip = tools.make_clip(
+        "late-video.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=mono",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=0.9,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=0.5,format=gbrp",
+            "-filter_complex",
+            "[1][2]concat=n=2:v=1,setpts=PTS+0.6/TB[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "0:a",
+            "-t",
+            "2",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+            "-c:a",
+            "pcm_s16le",
+        ],
+    );
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    let expected = [red, red, red, red, red, red, blue, blue];
+    for mode in [Mode::Quick, Mode::Full] {
+        let (colours, _) = barcode_in(&tools, &clip, mode);
+        assert_eq!(colours, expected, "{mode:?}");
+    }
+}
+
+#[test]
+fn a_delayed_mp4_video_keeps_its_whole_timeline() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // MP4 stores the delay in an edit list: the video stream reports a start
+    // of 0.5 s and a duration of 1.5 s, while the audio runs from 0 to 2 s.
+    // Red keyframe at 0.5 s, blue keyframe at 1.5 s. Over the two-second
+    // timeline stripes 0 to 5 are red and 6 and 7 blue.
+    let clip = tools.make_clip(
+        "late-video.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "anullsrc=r=48000:cl=mono",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=0.5,format=gbrp",
+            "-filter_complex",
+            "[1][2]concat=n=2:v=1,setpts=PTS+0.5/TB[v]",
+            "-map",
+            "[v]",
+            "-map",
+            "0:a",
+            "-t",
+            "2",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,24)",
+            "-pix_fmt",
+            "yuv420p",
+            "-c:a",
+            "aac",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert!((info.duration - 2.0).abs() < 0.01, "{info:?}");
+    assert_eq!(info.expected_frames(), 48);
+    for mode in [Mode::Quick, Mode::Full] {
+        let (colours, frames) = barcode_in(&tools, &clip, mode);
+        assert!(
+            colours[..6].iter().all(|&c| reddish(c)),
+            "{mode:?} {colours:?}"
+        );
+        assert!(
+            colours[6..].iter().all(|&c| bluish(c)),
+            "{mode:?} {colours:?}"
+        );
+        if mode == Mode::Quick {
+            assert_eq!(frames, 8);
+        }
+    }
+}
+
+#[test]
+fn a_video_only_mp4_with_an_edit_list_delay_is_not_padded() {
+    use frameprint_core::barcode::Mode;
+    let Some(tools) = tools() else { return };
+    // Without other streams the file itself starts at 0.5 s, so FFmpeg's
+    // timeline starts with the video: 1.5 s, red for 1.125 s then blue.
+    let clip = tools.make_clip(
+        "delayed-video-only.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1.125,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=0.375,format=gbrp",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1,setpts=PTS+0.5/TB",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,27)",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert!((info.duration - 1.5).abs() < 0.01, "{info:?}");
+    // Stripes are 0.1875 s wide: blue from 1.125 s fills stripes 6 and 7.
+    for mode in [Mode::Quick, Mode::Full] {
+        let (colours, _) = barcode_in(&tools, &clip, mode);
+        assert!(
+            colours[..6].iter().all(|&c| reddish(c)),
+            "{mode:?} {colours:?}"
+        );
+        assert!(
+            colours[6..].iter().all(|&c| bluish(c)),
+            "{mode:?} {colours:?}"
+        );
+    }
 }

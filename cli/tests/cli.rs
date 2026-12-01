@@ -558,3 +558,107 @@ fn k_without_dominant_is_a_usage_error() {
     assert_eq!(output.status.code(), Some(2_i32));
     assert!(stderr(&output).contains("only apply to --method dominant"));
 }
+
+/// The pHYs pixels per metre of a PNG, if any.
+fn pixels_per_metre(bytes: &[u8]) -> Option<u32> {
+    let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    reader.info().pixel_dims.map(|dims| dims.xppu)
+}
+
+/// 1 s red then 1 s blue, lossless RGB (every frame is a keyframe).
+fn red_blue_lossless(tools: &Tools, name: &str) -> PathBuf {
+    tools.make_clip(
+        name,
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1,format=gbrp",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    )
+}
+
+#[test]
+fn quick_preview_gives_the_same_halves() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "quick.mkv");
+    let (output, png) = tools.barcode(&clip, 8, 2, &["--quick"]);
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    let row = [red, red, red, red, blue, blue, blue, blue];
+    assert_eq!(decode(&png).2, [row, row].concat());
+    assert!(
+        stdout(&output).contains(", quick preview)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn stripes_are_stretched_across_the_width() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "stripes.mkv");
+    let (output, png) = tools.barcode(&clip, 8, 1, &["--stripes", "2"]);
+    let red = Srgb8::new(255, 0, 0);
+    let blue = Srgb8::new(0, 0, 255);
+    assert_eq!(decode(&png).2, [red, red, red, red, blue, blue, blue, blue]);
+    assert!(
+        stdout(&output).contains("8x1, 2 stripes"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn print_preset_size_and_dpi() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "print.mkv");
+    let png_path = tools.dir.path().join("a3.png");
+    let output = run(&[
+        clip.as_os_str(),
+        "-o".as_ref(),
+        png_path.as_os_str(),
+        "--size".as_ref(),
+        "a3".as_ref(),
+        "--stripes".as_ref(),
+        "8".as_ref(),
+        "--quick".as_ref(),
+        "--ffmpeg".as_ref(),
+        tools.ffmpeg.as_os_str(),
+        "--ffprobe".as_ref(),
+        tools.ffprobe.as_os_str(),
+    ]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let png = std::fs::read(&png_path).unwrap();
+    let (width, height, _) = decode(&png);
+    assert_eq!((width, height), (4961, 3508));
+    assert_eq!(pixels_per_metre(&png), Some(11_811));
+    assert!(
+        stdout(&output).contains("4961x3508, 300 DPI, 8 stripes"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn dpi_option_marks_a_screen_size_and_none_by_default() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "dpi.mkv");
+    let (_, plain) = tools.barcode(&clip, 8, 2, &[]);
+    assert_eq!(pixels_per_metre(&plain), None);
+    let (_, marked) = tools.barcode(&clip, 8, 2, &["--dpi", "150"]);
+    assert_eq!(pixels_per_metre(&marked), Some(5906));
+    assert_eq!(decode(&marked).2, decode(&plain).2);
+}

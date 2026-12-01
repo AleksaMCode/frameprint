@@ -4,7 +4,10 @@
 //! build frameprint ships, so detection happens here, on decoded frames:
 //!
 //! 1. Short samples are decoded at points spread over the video, skipping the
-//!    first and last 5% (logos and credits often have other framing).
+//!    first and last 5% (logos and credits often have other framing). Only
+//!    keyframes are decoded: an exact seek otherwise decodes every frame
+//!    back to the previous keyframe, and the picture area is just as visible
+//!    in a keyframe.
 //! 2. In each frame, a row is picture if its average brightness is above a
 //!    small threshold; columns are then measured within those rows. That
 //!    gives the frame's picture box. All-black frames give nothing.
@@ -272,6 +275,7 @@ fn sample(
         crop: None,
         start_ms: Some(start_ms),
         frame_limit: Some(FRAMES_PER_SAMPLE),
+        keyframes_only: Some(info.duration_ms()),
     };
     let mut found: Option<Crop> = None;
     for frame in read_frames(ffmpeg, &request)? {
