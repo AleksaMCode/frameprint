@@ -63,6 +63,11 @@ pub struct FrameRequest {
     /// milliseconds: each keyframe is held until the next and the last one
     /// until the end, so `frame_rate` still yields evenly spaced frames over
     /// the whole video, each showing the latest keyframe.
+    ///
+    /// Combined with `start_ms`, decoding starts at the keyframe at or before
+    /// the start (`-noaccurate_seek`), with its time reset to 0. An exact
+    /// seek would drop that keyframe, so a start after a video's last
+    /// keyframe would give no frames at all.
     pub keyframes_only: Option<u64>,
 }
 
@@ -94,6 +99,11 @@ impl FrameRequest {
     /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
     /// at row 15 would really start at row 14 and keep a letterbox row.
     pub fn filter(&self) -> String {
+        let restart = if self.seeks_to_a_keyframe() {
+            "setpts=PTS-STARTPTS,"
+        } else {
+            ""
+        };
         let crop = self
             .crop
             .map(|c| format!("crop={}:{}:{}:{}:exact=1,", c.width, c.height, c.x, c.y));
@@ -111,13 +121,19 @@ impl FrameRequest {
             Some(duration_ms) => {
                 let duration = seconds(duration_ms);
                 format!(
-                    "{crop_and_scale},tpad=stop_mode=clone:stop_duration={duration},\
+                    "{restart}{crop_and_scale},tpad=stop_mode=clone:stop_duration={duration},\
                      fps={},trim=duration={duration}",
                     self.frame_rate
                 )
             }
             None => format!("fps={},{crop_and_scale}", self.frame_rate),
         }
+    }
+
+    /// True when decoding keyframes only from a start time: the case where
+    /// the keyframe before the start must be kept rather than dropped.
+    const fn seeks_to_a_keyframe(&self) -> bool {
+        self.start_ms.is_some() && self.keyframes_only.is_some()
     }
 
     /// Arguments for `ffmpeg`: raw RGB frames of the first real video stream
@@ -140,6 +156,9 @@ impl FrameRequest {
         if self.keyframes_only.is_some() {
             args.push("-skip_frame".into());
             args.push("nokey".into());
+        }
+        if self.seeks_to_a_keyframe() {
+            args.push("-noaccurate_seek".into());
         }
         args.push("-noautorotate".into());
         args.push("-i".into());
@@ -636,6 +655,40 @@ mod tests {
             "{}",
             cropped.filter()
         );
+    }
+
+    #[test]
+    fn keyframe_samples_keep_the_keyframe_before_the_start() {
+        let sample = FrameRequest {
+            start_ms: Some(1000),
+            frame_limit: Some(3),
+            keyframes_only: Some(2000),
+            ..request()
+        };
+        let args = texts(&sample.args().unwrap());
+        let input = args.iter().position(|a| a == "-i").unwrap();
+        let inexact = args.iter().position(|a| a == "-noaccurate_seek").unwrap();
+        assert!(inexact < input, "{args:?}");
+        assert!(
+            sample.filter().starts_with("setpts=PTS-STARTPTS,scale="),
+            "{}",
+            sample.filter()
+        );
+
+        // Neither without a start (quick mode) nor without keyframes-only
+        // (exact seeks of every frame).
+        let quick = FrameRequest {
+            start_ms: None,
+            ..sample.clone()
+        };
+        let exact = FrameRequest {
+            keyframes_only: None,
+            ..sample
+        };
+        for other in [quick, exact] {
+            assert!(!texts(&other.args().unwrap()).contains(&"-noaccurate_seek".to_owned()));
+            assert!(!other.filter().contains("setpts"), "{}", other.filter());
+        }
     }
 
     #[test]

@@ -687,3 +687,37 @@ fn quick_mode_holds_each_keyframe_until_the_next() {
     assert!(quick[4..].iter().all(|&c| bluish(c)), "{quick:?}");
     assert_eq!(frames, 8);
 }
+
+#[test]
+fn crop_is_found_when_samples_fall_after_the_last_keyframe() {
+    let Some(tools) = tools() else { return };
+    // Letterboxed, with a single keyframe at the start: every sample point
+    // lies after the last keyframe.
+    let clip = tools.make_clip(
+        "letterbox-one-keyframe.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x136:r=24:d=2,pad=320:180:0:22:black",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "1",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let found = detect_crop(&tools.ffmpeg, &clip, &info)
+        .unwrap()
+        .expect("the bars must be found");
+    // Lossy coding can blur the picture edge by a row.
+    assert_eq!((found.x, found.width), (0, 320));
+    assert!((21..=22).contains(&found.y), "{found}");
+    assert!((136..=138).contains(&found.height), "{found}");
+}
