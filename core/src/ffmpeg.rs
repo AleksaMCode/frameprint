@@ -106,8 +106,9 @@ pub enum Error {
         /// Every path that was checked, in order.
         searched: Vec<PathBuf>,
     },
-    /// The executable could not be started.
-    #[error("could not run {path:?}: {source}")]
+    /// The executable could not be started. The cause is available through
+    /// [`std::error::Error::source`], so it is not repeated in the message.
+    #[error("could not run {path:?}")]
     Run {
         /// The executable.
         path: PathBuf,
@@ -710,6 +711,8 @@ libavutil      60. 26.100 / 60. 26.100
         let err = build_info(Tool::Ffmpeg, &dir.path().join("missing")).unwrap_err();
         assert!(matches!(err, Error::Run { .. }), "{err:?}");
         assert!(err.to_string().starts_with("could not run"), "{err}");
+        let cause = std::error::Error::source(&err).unwrap().to_string();
+        assert!(!err.to_string().contains(&cause), "cause repeated: {err}");
     }
 
     #[test]

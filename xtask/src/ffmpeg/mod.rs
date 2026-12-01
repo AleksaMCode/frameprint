@@ -4,7 +4,8 @@
 //! Steps: skip if the stamp file says this exact build is already installed;
 //! otherwise download the archive, check its SHA-256, extract `ffmpeg` and
 //! `ffprobe` under their sidecar names, and write the stamp. Finally both
-//! executables are run once to confirm they work and are LGPL builds.
+//! executables are run once to confirm they work and are LGPL builds; if not,
+//! the stamp is removed so the next run installs them again.
 
 pub mod archive;
 pub mod checksum;
@@ -15,7 +16,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use frameprint_core::ffmpeg::{self as core_ffmpeg, TARGET_TRIPLE, Tool};
+use frameprint_core::ffmpeg::{self as core_ffmpeg, BuildInfo, TARGET_TRIPLE, Tool};
 
 use archive::Wanted;
 use pins::{Build, Pins};
@@ -29,6 +30,9 @@ const MAX_DOWNLOAD_BYTES: u64 = 1024 * 1024 * 1024;
 
 /// Opens a URL for reading.
 pub type Opener<'a> = dyn FnMut(&str) -> Result<Box<dyn Read>> + 'a;
+
+/// Runs an installed tool and reports its version and build configuration.
+pub type Inspector<'a> = dyn Fn(Tool, &Path) -> Result<BuildInfo, core_ffmpeg::Error> + 'a;
 
 /// What [`install`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,16 +50,7 @@ pub fn run(root: &Path) -> Result<()> {
     let dest = under(root, BINARIES_DIR);
     let outcome = install(&pins, build, &dest, &mut download)?;
 
-    for tool in Tool::ALL {
-        let path = sidecar_path(&dest, tool, &build.triple);
-        let info = core_ffmpeg::build_info(tool, &path)?;
-        if !info.is_lgpl() {
-            let _ = fs::remove_file(stamp_path(&dest, &build.triple));
-            bail!(
-                "{} is not an LGPL build (configured with --enable-gpl or --enable-nonfree)",
-                path.display()
-            );
-        }
+    for (tool, path, info) in verify(&dest, &build.triple, &core_ffmpeg::build_info)? {
         println!("{tool} {} works: {}", info.version, path.display());
     }
     match outcome {
@@ -100,6 +95,35 @@ pub fn install(pins: &Pins, build: &Build, dest: &Path, open: &mut Opener<'_>) -
     fs::write(&stamp, format!("{}\n", build.sha256))
         .with_context(|| format!("could not write {}", stamp.display()))?;
     Ok(Outcome::Installed)
+}
+
+/// Runs both installed tools once with `inspect`. If either cannot be run, is
+/// not recognised, or is not an LGPL build, the stamp is removed, so the next
+/// run downloads and installs them again instead of trusting a broken install.
+pub fn verify(
+    dest: &Path,
+    triple: &str,
+    inspect: &Inspector<'_>,
+) -> Result<Vec<(Tool, PathBuf, BuildInfo)>> {
+    let checked: Result<Vec<_>> = Tool::ALL
+        .iter()
+        .map(|&tool| {
+            let path = sidecar_path(dest, tool, triple);
+            let info = inspect(tool, &path)?;
+            if !info.is_lgpl() {
+                bail!(
+                    "{} is not an LGPL build (configured with --enable-gpl or --enable-nonfree)",
+                    path.display()
+                );
+            }
+            Ok((tool, path, info))
+        })
+        .collect();
+    checked.map_err(|err| {
+        // Best effort: the error below matters more than a failed cleanup.
+        let _ = fs::remove_file(stamp_path(dest, triple));
+        err.context("the installed FFmpeg does not work; the next run will install it again")
+    })
 }
 
 fn download_and_extract(
@@ -396,6 +420,91 @@ mod tests {
         let err = install(&fx.pins, build, &fx.dest, &mut failing).unwrap_err();
         assert_eq!(format!("{err:#}"), "offline");
         assert!(!stamp.exists());
+    }
+
+    const LINUX: &str = "x86_64-unknown-linux-gnu";
+
+    /// Installs the fake release and returns the fixture and stamp path.
+    fn installed() -> (Fixture, PathBuf) {
+        let fx = fixture(LINUX);
+        let mut calls = Vec::new();
+        install(
+            &fx.pins,
+            &fx.pins.targets[0],
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+        let stamp = fx.dest.join(format!(".ffmpeg-{LINUX}.sha256"));
+        assert!(stamp.is_file());
+        (fx, stamp)
+    }
+
+    fn info(configuration: &str) -> BuildInfo {
+        BuildInfo {
+            version: "n9.1".to_owned(),
+            configuration: configuration.to_owned(),
+        }
+    }
+
+    #[test]
+    fn verify_keeps_the_stamp_when_both_tools_work() {
+        let (fx, stamp) = installed();
+        let checked = verify(&fx.dest, LINUX, &|_, _| Ok(info("--enable-version3"))).unwrap();
+        let tools: Vec<Tool> = checked.iter().map(|(tool, _, _)| *tool).collect();
+        assert_eq!(tools, Tool::ALL);
+        assert_eq!(checked[1].1, fx.dest.join(format!("ffprobe-{LINUX}")));
+        assert!(stamp.is_file());
+    }
+
+    #[test]
+    fn verify_removes_the_stamp_when_a_tool_cannot_be_inspected() {
+        let (fx, stamp) = installed();
+        let err = verify(&fx.dest, LINUX, &|tool, path| match tool {
+            Tool::Ffmpeg => Ok(info("")),
+            Tool::Ffprobe => Err(core_ffmpeg::Error::UnrecognisedVersion {
+                tool,
+                path: path.to_path_buf(),
+            }),
+        })
+        .unwrap_err();
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("next run will install it again"),
+            "{message}"
+        );
+        assert!(message.contains("does not look like ffprobe"), "{message}");
+        assert!(!stamp.exists());
+    }
+
+    #[test]
+    fn verify_removes_the_stamp_for_a_gpl_build() {
+        let (fx, stamp) = installed();
+        let err = verify(&fx.dest, LINUX, &|_, _| Ok(info("--enable-gpl"))).unwrap_err();
+        assert!(format!("{err:#}").contains("not an LGPL build"), "{err:#}");
+        assert!(!stamp.exists());
+    }
+
+    #[test]
+    fn broken_sidecar_is_reinstalled_on_the_next_run() {
+        // The fake sidecars hold text, not programs, like a truncated download:
+        // running them fails, so verify must drop the stamp and the next
+        // install must download again instead of reporting "up to date".
+        let (fx, stamp) = installed();
+        let err = verify(&fx.dest, LINUX, &core_ffmpeg::build_info).unwrap_err();
+        assert!(format!("{err:#}").contains("does not work"), "{err:#}");
+        assert!(!stamp.exists());
+
+        let mut calls = Vec::new();
+        let outcome = install(
+            &fx.pins,
+            &fx.pins.targets[0],
+            &fx.dest,
+            &mut serve(fx.archive.clone(), &mut calls),
+        )
+        .unwrap();
+        assert_eq!(outcome, Outcome::Installed);
+        assert_eq!(calls.len(), 1);
     }
 
     #[test]
