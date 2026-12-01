@@ -11,6 +11,13 @@
 //! 4. Each cluster is scored by its share of the pixels, raised for
 //!    saturated colours and lowered for near-black and near-white ones, and
 //!    the best cluster's colour is the stripe's colour.
+//! 5. Steadiness: when the top two clusters score within
+//!    [`STEADY_MARGIN`] of each other, the one closer to the previous
+//!    stripe's colour wins, so neighbouring stripes do not flip between two
+//!    almost equally good colours.
+//!
+//! Steps 1 to 3 depend only on the stripe itself and can run in parallel;
+//! step 5 needs the previous stripe's choice and runs in order.
 //!
 //! Every step is deterministic: fixed seeds, sums in a fixed order, and
 //! ties broken by the lowest index.
@@ -34,6 +41,9 @@ pub const MAX_SAMPLES: usize = 10_000;
 pub const MERGE_DISTANCE: f64 = 0.04;
 /// Most k-means iterations.
 const MAX_ITERATIONS: usize = 15;
+/// When the runner-up scores within this fraction of the winner, the one
+/// closer to the previous stripe's colour is chosen.
+pub const STEADY_MARGIN: f64 = 0.10;
 /// Clusters with a smaller share of the pixels never win.
 const MIN_SHARE: f64 = 0.10;
 /// Chroma counted as "very saturated" in the score.
@@ -180,9 +190,16 @@ impl Sampler {
         &self.samples
     }
 
-    /// The dominant colour of everything sampled, or `None` if nothing was.
-    pub fn dominant(mut self, settings: Settings) -> Option<Srgb8> {
-        let clusters = merge(k_means(&self.samples, settings.k, &mut self.rng));
+    /// The merged clusters of everything sampled (empty if nothing was).
+    /// Depends only on this stripe, so stripes can be clustered in parallel.
+    pub fn clusters(mut self, k: usize) -> Vec<Cluster> {
+        merge(k_means(&self.samples, k, &mut self.rng))
+    }
+
+    /// The dominant colour of everything sampled, ignoring neighbouring
+    /// stripes, or `None` if nothing was sampled.
+    pub fn dominant(self, settings: Settings) -> Option<Srgb8> {
+        let clusters = self.clusters(settings.k);
         best(&clusters, settings.vibrance).map(|cluster| cluster.centre.to_srgb8())
     }
 }
@@ -365,6 +382,35 @@ pub fn score(cluster: &Cluster, total: usize, vibrance: f64) -> f64 {
 /// of the samples (or among all, if none has that much). Ties go to the
 /// lowest index.
 pub fn best(clusters: &[Cluster], vibrance: f64) -> Option<&Cluster> {
+    ranked(clusters, vibrance)
+        .first()
+        .map(|&(cluster, _)| cluster)
+}
+
+/// Like [`best`], but when the runner-up scores within [`STEADY_MARGIN`] of
+/// the winner, the one of the two closer to `previous` (the colour chosen
+/// for the stripe before) is picked. Without a previous colour, or with a
+/// clear winner, this is [`best`].
+pub fn choose(clusters: &[Cluster], vibrance: f64, previous: Option<Oklab>) -> Option<&Cluster> {
+    let ranking = ranked(clusters, vibrance);
+    let (winner, winner_score) = *ranking.first()?;
+    let (Some(previous), Some(&(runner_up, runner_up_score))) = (previous, ranking.get(1)) else {
+        return Some(winner);
+    };
+    if runner_up_score < winner_score * (1.0_f64 - STEADY_MARGIN) {
+        return Some(winner);
+    }
+    if runner_up.centre.distance(previous) < winner.centre.distance(previous) {
+        Some(runner_up)
+    } else {
+        Some(winner)
+    }
+}
+
+/// Clusters eligible to win (at least 10% of the samples, or all if none
+/// has that much) with their scores, best first. Equal scores keep their
+/// original order, so ties go to the lowest index.
+fn ranked(clusters: &[Cluster], vibrance: f64) -> Vec<(&Cluster, f64)> {
     let total: usize = clusters.iter().map(|c| c.count).sum();
     let big_enough = |c: &&Cluster| {
         #[expect(
@@ -379,14 +425,13 @@ pub fn best(clusters: &[Cluster], vibrance: f64) -> Option<&Cluster> {
     } else {
         clusters.iter().collect()
     };
-    let mut winner: Option<(&Cluster, f64)> = None;
-    for cluster in candidates {
-        let value = score(cluster, total, vibrance);
-        if winner.is_none_or(|(_, best)| value > best) {
-            winner = Some((cluster, value));
-        }
-    }
-    winner.map(|(cluster, _)| cluster)
+    let mut scored: Vec<(&Cluster, f64)> = candidates
+        .into_iter()
+        .map(|cluster| (cluster, score(cluster, total, vibrance)))
+        .collect();
+    // Stable sort, highest score first; `total_cmp` orders every float.
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    scored
 }
 
 #[cfg(test)]
@@ -651,6 +696,86 @@ mod tests {
             )
         };
         assert_eq!(run(), run());
+    }
+
+    const LIGHT_GREY: Srgb8 = Srgb8::new(170, 170, 170);
+
+    #[test]
+    fn steadiness_follows_the_previous_colour_when_scores_are_close() {
+        // 52% grey, 48% light grey: no chroma, so the scores are the shares,
+        // within 10% of each other.
+        let clusters = [cluster(GREY, 52), cluster(LIGHT_GREY, 48)];
+        assert_eq!(best(&clusters, 1.0), Some(&clusters[0]));
+        assert_eq!(choose(&clusters, 1.0, None), Some(&clusters[0]));
+        assert_eq!(
+            choose(&clusters, 1.0, Some(GREY.to_oklab())),
+            Some(&clusters[0])
+        );
+        assert_eq!(
+            choose(&clusters, 1.0, Some(LIGHT_GREY.to_oklab())),
+            Some(&clusters[1])
+        );
+        // Previous colour close to the light grey but not equal to it.
+        assert_eq!(
+            choose(&clusters, 1.0, Some(Srgb8::new(175, 175, 175).to_oklab())),
+            Some(&clusters[1])
+        );
+    }
+
+    #[test]
+    fn steadiness_never_overrides_a_clear_winner() {
+        // 60% against 40%: the runner-up is a third behind.
+        let clusters = [cluster(GREY, 60), cluster(LIGHT_GREY, 40)];
+        assert_eq!(
+            choose(&clusters, 1.0, Some(LIGHT_GREY.to_oklab())),
+            Some(&clusters[0])
+        );
+        // Exactly at the margin still counts as close: 0.9 of the winner.
+        let at_margin = [cluster(GREY, 100), cluster(LIGHT_GREY, 90)];
+        assert_eq!(
+            choose(&at_margin, 1.0, Some(LIGHT_GREY.to_oklab())),
+            Some(&at_margin[1])
+        );
+    }
+
+    #[test]
+    fn steadiness_with_one_or_no_cluster() {
+        let one = [cluster(RED, 10)];
+        assert_eq!(choose(&one, 1.0, Some(BLUE.to_oklab())), Some(&one[0]));
+        assert_eq!(choose(&[], 1.0, Some(BLUE.to_oklab())), None);
+    }
+
+    #[test]
+    fn ranking_is_best_first_and_stable() {
+        let clusters = [
+            cluster(GREY, 30),
+            cluster(LIGHT_GREY, 40),
+            cluster(Srgb8::new(60, 60, 60), 30),
+        ];
+        let order: Vec<usize> = ranked(&clusters, 1.0)
+            .iter()
+            .map(|(c, _)| clusters.iter().position(|x| x == *c).unwrap())
+            .collect();
+        assert_eq!(order, [1, 0, 2]);
+    }
+
+    #[test]
+    fn clusters_and_dominant_agree() {
+        let pixels = mix_of(&[(GREY, 600), (RED, 400)]);
+        let fill = |sampler: &mut Sampler| {
+            for frame in pixels.chunks(500) {
+                sampler.add_pixels(frame);
+            }
+        };
+        let mut a = Sampler::new(5);
+        fill(&mut a);
+        let mut b = Sampler::new(5);
+        fill(&mut b);
+        let clusters = a.clusters(5);
+        assert_eq!(
+            best(&clusters, 1.0).map(|c| c.centre.to_srgb8()),
+            b.dominant(Settings::default())
+        );
     }
 
     #[test]

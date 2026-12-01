@@ -9,6 +9,7 @@ use anyhow::{Context, Result};
 use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use frameprint_core::barcode::{self, CropMode, Method, Options, Tools};
+use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::render;
 use frameprint_core::video::Progress;
@@ -52,6 +53,15 @@ struct Args {
     #[arg(long, default_value_t = Method::Average, value_name = "average|dominant")]
     method: Method,
 
+    /// Number of colour clusters for --method dominant [default: 5]
+    #[arg(long, value_name = "3-8", value_parser = clap::value_parser!(u8).range(3..=8))]
+    k: Option<u8>,
+
+    /// How much saturated colours are favoured with --method dominant; 0
+    /// picks the largest cluster [default: 1]
+    #[arg(long, value_name = "NUMBER", allow_negative_numbers = true)]
+    vibrance: Option<f64>,
+
     /// Black bars: detect and crop them (auto), keep the whole frame (off), or
     /// crop to WIDTH:HEIGHT:X:Y in source pixels (as stored, before any
     /// rotation the file asks players to apply).
@@ -81,7 +91,27 @@ fn parse_args(
     let parsed = Args::try_parse_from(args)?;
     render::check_size(parsed.width, parsed.height)
         .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
+    if parsed.method != Method::Dominant && (parsed.k.is_some() || parsed.vibrance.is_some()) {
+        return Err(Args::command().error(
+            ErrorKind::ArgumentConflict,
+            "--k and --vibrance only apply to --method dominant",
+        ));
+    }
+    parsed
+        .dominant_settings()
+        .validate()
+        .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
     Ok(parsed)
+}
+
+impl Args {
+    /// The dominant-colour settings, with defaults for options not given.
+    fn dominant_settings(&self) -> dominant::Settings {
+        dominant::Settings {
+            k: self.k.map_or(dominant::DEFAULT_K, usize::from),
+            vibrance: self.vibrance.unwrap_or(dominant::DEFAULT_VIBRANCE),
+        }
+    }
 }
 
 fn main() -> ExitCode {
@@ -121,6 +151,7 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     let options = Options {
         crop: args.crop,
         method: args.method,
+        dominant: args.dominant_settings(),
         ..Options::new(args.width)
     };
     let barcode = barcode::compute(&tools, &args.input, &options, &mut |progress| {
@@ -174,6 +205,55 @@ mod tests {
         assert!(!args.quiet);
         assert_eq!(args.crop, CropMode::Auto);
         assert_eq!(args.method, Method::Average);
+    }
+
+    #[test]
+    fn k_and_vibrance_options() {
+        let dominant = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--method", "dominant"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let defaults = dominant(&[]).unwrap().dominant_settings();
+        assert_eq!(defaults, dominant::Settings::default());
+
+        let set = dominant(&["--k", "8", "--vibrance", "0"]).unwrap();
+        assert_eq!(
+            set.dominant_settings(),
+            dominant::Settings {
+                k: 8,
+                vibrance: 0.0
+            }
+        );
+        assert_eq!(dominant(&["--k", "3"]).unwrap().dominant_settings().k, 3);
+
+        for bad in [["--k", "2"], ["--k", "9"], ["--k", "five"]] {
+            assert_eq!(
+                dominant(&bad).unwrap_err().kind(),
+                ErrorKind::ValueValidation,
+                "{bad:?}"
+            );
+        }
+        for bad in ["-1", "NaN", "inf"] {
+            let err = dominant(&["--vibrance", bad]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{bad}");
+        }
+        let err = dominant(&["--vibrance", "-1"]).unwrap_err();
+        assert!(err.to_string().contains("vibrance must be"), "{err}");
+    }
+
+    #[test]
+    fn k_and_vibrance_need_the_dominant_method() {
+        for extra in [["--k", "5"], ["--vibrance", "1"]] {
+            let mut args = vec!["film.mkv", "-o", "out.png"];
+            args.extend_from_slice(&extra);
+            let err = parse(&args).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "{extra:?}");
+            assert!(
+                err.to_string().contains("only apply to --method dominant"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
@@ -335,6 +415,8 @@ mod tests {
             ffmpeg: Some(dir.path().join("no-ffmpeg")),
             ffprobe: Some(dir.path().join("no-ffprobe")),
             method: Method::Average,
+            k: None,
+            vibrance: None,
             crop: CropMode::Auto,
             quiet: false,
         };
