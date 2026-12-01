@@ -261,8 +261,13 @@ impl Image {
     ///
     /// # Errors
     ///
-    /// [`Error::Png`] if encoding or writing to `writer` fails.
+    /// [`Error::InvalidDpi`] for a print resolution of 0, checked before
+    /// anything is written; [`Error::Png`] if encoding or writing to `writer`
+    /// fails.
     pub fn encode_png(&self, writer: impl Write) -> Result<(), Error> {
+        if let Some(dpi @ 0) = self.dpi {
+            return Err(Error::InvalidDpi(dpi));
+        }
         let mut encoder = png::Encoder::new(writer, self.width, self.height);
         encoder.set_color(if self.alpha {
             png::ColorType::Rgba
@@ -291,7 +296,8 @@ impl Image {
     /// # Errors
     ///
     /// [`Error::Write`] if the file cannot be written, [`Error::Png`] if
-    /// encoding fails.
+    /// encoding fails, [`Error::InvalidDpi`] for a print resolution of 0 (the
+    /// file is then left untouched).
     pub fn save_png(&self, path: &Path) -> Result<(), Error> {
         save_with(path, |writer| self.encode_png(writer))
     }
@@ -700,6 +706,28 @@ mod tests {
             .read_info()
             .unwrap();
         reader.info().pixel_dims
+    }
+
+    #[test]
+    fn zero_dpi_is_refused_before_anything_is_written() {
+        let image = strip(&[RED, BLUE], 4, 2).unwrap().with_dpi(Some(0));
+        let mut bytes = Vec::new();
+        let err = image.encode_png(&mut bytes).unwrap_err();
+        assert!(matches!(err, Error::InvalidDpi(0)), "{err:?}");
+        assert!(bytes.is_empty(), "{} bytes written", bytes.len());
+
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("barcode.png");
+        fs::write(&path, b"old").unwrap();
+        let err = image.save_png(&path).unwrap_err();
+        assert!(matches!(err, Error::InvalidDpi(0)), "{err:?}");
+        assert_eq!(fs::read(&path).unwrap(), b"old");
+        assert_eq!(files_in(dir.path()), ["barcode.png"]);
+
+        // The smallest valid resolution is stored (1 DPI is 39 px/m).
+        let mut one = Vec::new();
+        image.with_dpi(Some(1)).encode_png(&mut one).unwrap();
+        assert_eq!(pixel_dims(&one).unwrap().xppu, 39);
     }
 
     #[test]
