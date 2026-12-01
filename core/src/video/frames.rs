@@ -13,6 +13,10 @@ use crate::ffmpeg::Tool;
 /// Largest accepted output frame side, in pixels.
 const MAX_SIDE: u32 = 4096;
 
+/// How much of `ffmpeg`'s stderr is kept for error messages: the last 8 KiB,
+/// enough for the 2000 characters an error shows even at 4 bytes each.
+const STDERR_KEEP: usize = 8 * 1024;
+
 /// A rectangle to keep from each source frame, in source pixels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Crop {
@@ -268,6 +272,32 @@ fn read_full(reader: &mut impl Read, buffer: &mut [u8]) -> io::Result<usize> {
     Ok(filled)
 }
 
+/// Reads `reader` to the end and returns only its last `keep` bytes, so
+/// memory stays bounded however much is written. Stops early on a read error
+/// and returns what it has.
+fn drain_keeping_tail(reader: &mut impl Read, keep: usize) -> Vec<u8> {
+    let mut kept = Vec::new();
+    let mut chunk = [0_u8; 4096];
+    loop {
+        let read = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        };
+        kept.extend_from_slice(chunk.get(..read).unwrap_or_default());
+        // Trim only once the buffer is twice the limit, so each byte is
+        // moved at most a couple of times.
+        if kept.len() > keep.saturating_mul(2) {
+            kept.drain(..kept.len() - keep);
+        }
+    }
+    if kept.len() > keep {
+        kept.drain(..kept.len() - keep);
+    }
+    kept
+}
+
 /// Frames decoded by a running `ffmpeg` process.
 ///
 /// Iterating yields each frame in order. When the stream ends, `ffmpeg`'s exit
@@ -308,11 +338,7 @@ pub fn read_frames(ffmpeg: &Path, request: &FrameRequest) -> Result<FfmpegFrames
     };
     // Drain stderr on its own thread so a chatty ffmpeg can never block on a
     // full pipe while we wait for frames on stdout.
-    let stderr = std::thread::spawn(move || {
-        let mut buffer = Vec::new();
-        let _ = stderr.read_to_end(&mut buffer);
-        buffer
-    });
+    let stderr = std::thread::spawn(move || drain_keeping_tail(&mut stderr, STDERR_KEEP));
     Ok(FfmpegFrames {
         reader: FrameReader::new(stdout, request.width, request.height)?,
         child,
@@ -596,6 +622,109 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         }
         assert!(reader.next().is_none());
+    }
+
+    /// Serves `total` bytes counting 0, 1, 2, ... (mod 251) and records how
+    /// many were read, optionally failing or being interrupted part-way.
+    struct Chatty {
+        total: usize,
+        position: usize,
+        fail_at: Option<usize>,
+        interrupt_every: usize,
+        calls: usize,
+    }
+
+    impl Chatty {
+        fn new(total: usize) -> Self {
+            Self {
+                total,
+                position: 0,
+                fail_at: None,
+                interrupt_every: 0,
+                calls: 0,
+            }
+        }
+
+        fn byte(index: usize) -> u8 {
+            u8::try_from(index % 251).unwrap()
+        }
+    }
+
+    impl Read for Chatty {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.calls += 1;
+            if self.interrupt_every > 0 && self.calls.is_multiple_of(self.interrupt_every) {
+                return Err(io::Error::from(io::ErrorKind::Interrupted));
+            }
+            if self.fail_at.is_some_and(|at| self.position >= at) {
+                return Err(io::Error::other("stderr broke"));
+            }
+            let end = self
+                .total
+                .min(self.position + buf.len())
+                .min(self.fail_at.unwrap_or(usize::MAX));
+            let count = end - self.position;
+            for (slot, index) in buf.iter_mut().zip(self.position..end) {
+                *slot = Self::byte(index);
+            }
+            self.position = end;
+            Ok(count)
+        }
+    }
+
+    fn expected_tail(total: usize, keep: usize) -> Vec<u8> {
+        (total.saturating_sub(keep)..total)
+            .map(Chatty::byte)
+            .collect()
+    }
+
+    #[test]
+    fn drain_keeps_everything_when_short() {
+        let mut source = Chatty::new(100);
+        assert_eq!(
+            drain_keeping_tail(&mut source, 8192),
+            expected_tail(100, 100)
+        );
+        assert_eq!(source.position, 100);
+    }
+
+    #[test]
+    fn drain_reads_everything_but_keeps_only_the_tail() {
+        let total = 5 * 1024 * 1024;
+        let mut source = Chatty::new(total);
+        let kept = drain_keeping_tail(&mut source, STDERR_KEEP);
+        assert_eq!(source.position, total, "must keep draining to the end");
+        assert_eq!(kept.len(), STDERR_KEEP);
+        assert_eq!(kept, expected_tail(total, STDERR_KEEP));
+        assert!(kept.capacity() <= 4 * STDERR_KEEP, "{}", kept.capacity());
+    }
+
+    #[test]
+    fn drain_retries_interrupted_reads() {
+        let mut source = Chatty::new(20_000);
+        source.interrupt_every = 3;
+        assert_eq!(
+            drain_keeping_tail(&mut source, 1000),
+            expected_tail(20_000, 1000)
+        );
+        assert_eq!(source.position, 20_000);
+    }
+
+    #[test]
+    fn drain_stops_at_a_read_error_with_what_it_has() {
+        let mut source = Chatty::new(20_000);
+        source.fail_at = Some(10_000);
+        assert_eq!(
+            drain_keeping_tail(&mut source, 1000),
+            expected_tail(10_000, 1000)
+        );
+    }
+
+    #[test]
+    fn drain_with_zero_keep_returns_nothing() {
+        let mut source = Chatty::new(10_000);
+        assert_eq!(drain_keeping_tail(&mut source, 0), Vec::<u8>::new());
+        assert_eq!(source.position, 10_000);
     }
 
     #[test]
