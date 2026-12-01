@@ -1,0 +1,29 @@
+# Clippy settings. Which lints run is set in Cargo.toml ([workspace.lints]);
+# this file tunes how they behave.
+
+# Words that are fine in doc comments without backticks. ".." keeps clippy's defaults.
+doc-valid-idents = ["FFmpeg", "Oklab", "AppImage", ".."]
+
+# Tests may unwrap, expect, panic and use dbg!.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-dbg-in-tests = true
+
+# Determinism guards: output must be byte-identical across runs, threads and
+# Windows/Linux.
+# `allow-invalid` keeps clippy quiet about crates that are not dependencies yet.
+disallowed-methods = [
+  { path = "f32::powf", reason = "platform maths library differs between OSes; use libm::powf (determinism)" },
+  { path = "f64::powf", reason = "platform maths library differs between OSes; use libm::pow (determinism)" },
+  { path = "f32::cbrt", reason = "platform maths library differs between OSes; use libm::cbrtf (determinism)" },
+  { path = "f64::cbrt", reason = "platform maths library differs between OSes; use libm::cbrt (determinism)" },
+  { path = "rand::rng", reason = "unseeded RNG; use a seeded rand_chacha::ChaCha8Rng (determinism)", allow-invalid = true },
+  { path = "rand::thread_rng", reason = "unseeded RNG; use a seeded rand_chacha::ChaCha8Rng (determinism)", allow-invalid = true },
+]
+disallowed-types = [
+  { path = "rand::rngs::StdRng", reason = "algorithm may change between rand versions; use rand_chacha::ChaCha8Rng (determinism)", allow-invalid = true },
+  { path = "rand::rngs::ThreadRng", reason = "unseeded RNG; use a seeded rand_chacha::ChaCha8Rng (determinism)", allow-invalid = true },
+  { path = "std::collections::HashMap", reason = "random iteration order; use BTreeMap or IndexMap (determinism)" },
+  { path = "std::collections::HashSet", reason = "random iteration order; use BTreeSet or IndexSet (determinism)" },
+]

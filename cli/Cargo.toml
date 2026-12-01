@@ -1,0 +1,19 @@
+[package]
+name = "frameprint-cli"
+description = "Command-line interface for frameprint."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "frameprint-cli"
+path = "src/main.rs"
+
+[dependencies]
+frameprint-core.workspace = true
+
+[lints]
+workspace = true
