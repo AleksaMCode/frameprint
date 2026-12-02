@@ -6,7 +6,7 @@ APP := app
 LLVM_COV_VERSION ?= 0.9.2
 AUDIT_VERSION ?= 0.23.0
 
-.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-frontend app-dev app-audit app-audit-fix
+.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-browsers app-frontend app-dev app-audit app-audit-fix
 
 # The desktop app embeds its built frontend, so every target that compiles
 # the whole workspace builds the frontend first.
@@ -17,7 +17,7 @@ build: app-frontend ## Build the workspace
 run: ## Run frameprint-cli, pass arguments with ARGS="..."
 	$(CARGO) run --package frameprint-cli -- $(ARGS)
 
-test: app-frontend ## Run all tests (Rust and the app's frontend)
+test: app-frontend app-browsers ## Run all tests (Rust and the app's frontend)
 	$(CARGO) test --workspace
 	$(NPM) --prefix $(APP) test
 
@@ -56,6 +56,9 @@ $(APP)/node_modules: $(APP)/package-lock.json
 	$(NPM) --prefix $(APP) ci
 
 app-deps: $(APP)/node_modules ## Install the app's frontend packages (from package-lock.json)
+
+app-browsers: app-deps ## Install the headless Chromium the frontend's component tests run in (skipped when present)
+	$(NPM) --prefix $(APP) run browsers
 
 app-frontend: app-deps ## Build the app's frontend into app/dist
 	$(NPM) --prefix $(APP) run build
