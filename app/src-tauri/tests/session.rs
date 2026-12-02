@@ -258,32 +258,28 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
     assert!(0 < done && done < expected, "{done} of {expected} frames");
 
     // The short render is what gets saved, not the replaced one.
-    let json = dir.path().join("stripes.json");
-    session
-        .save(&SaveRequest {
-            path: json.clone(),
-            layout: LayoutChoice::Strip,
-            hole: 0,
-            size: "hd".into(),
-        })
-        .unwrap();
-    assert!(
-        std::fs::read_to_string(&json)
-            .unwrap()
-            .contains("\"input\": \"red-blue.mkv\"")
-    );
+    let saved_input = |name: &str| {
+        let json = dir.path().join(name);
+        session
+            .save(&SaveRequest {
+                path: json.clone(),
+                layout: LayoutChoice::Strip,
+                hole: 0,
+                size: "hd".into(),
+            })
+            .unwrap();
+        std::fs::read_to_string(&json).unwrap()
+    };
+    assert!(saved_input("after-replace.json").contains("\"input\": \"red-blue.mkv\""));
 
-    // A cancel stops a decoding render too, and nothing new is kept.
+    // A cancel stops a decoding render too, and nothing new is kept: saving
+    // again, after the cancelled render has ended, still writes the short one.
     let running = HeldRender::start(&session, &tools, request(&long, RenderMode::Full, 100));
     session.cancel();
     let (result, done, expected) = running.finish();
     assert_eq!(result, Err(RenderError::Cancelled));
     assert!(0 < done && done < expected, "{done} of {expected} frames");
-    assert!(
-        std::fs::read_to_string(&json)
-            .unwrap()
-            .contains("\"input\": \"red-blue.mkv\"")
-    );
+    assert!(saved_input("after-cancel.json").contains("\"input\": \"red-blue.mkv\""));
 }
 
 #[test]
