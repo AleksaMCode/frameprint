@@ -42,14 +42,24 @@ export interface SaveRequest {
 /**
  * Computes a barcode, replacing any render in progress. Rejects with a
  * {@link RenderError}.
+ *
+ * The app first numbers the render (which stops older ones), in the order
+ * requests arrive, then computes it. `wanted` is asked in between: when the
+ * caller has moved on meanwhile, the render is never sent.
  */
-export function render(
+export async function render(
   request: RenderRequest,
   onProgress: (progress: Progress) => void,
+  wanted: () => boolean = () => true,
 ): Promise<RenderResult> {
+  const job = await invoke<number>("begin_render");
+  if (!wanted()) {
+    // eslint-disable-next-line @typescript-eslint/only-throw-error -- the same RenderError a cancelled render rejects with from Rust
+    throw { kind: "cancelled" } satisfies RenderError;
+  }
   const channel = new Channel<Progress>();
   channel.onmessage = onProgress;
-  return invoke<RenderResult>("render", { request, onProgress: channel });
+  return invoke<RenderResult>("render", { job, request, onProgress: channel });
 }
 
 /** Stops the render in progress, if any. */

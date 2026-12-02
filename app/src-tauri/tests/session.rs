@@ -133,7 +133,12 @@ fn quick_then_full_render_and_save() {
     for mode in [RenderMode::Quick, RenderMode::Full] {
         let mut reports = Vec::new();
         let result = session
-            .render(&tools, &request(&clip, mode, 8), &mut |p| reports.push(p))
+            .render(
+                session.begin(),
+                &tools,
+                &request(&clip, mode, 8),
+                &mut |p| reports.push(p),
+            )
             .unwrap();
         assert_eq!(result.colours, expected, "{mode:?}");
         assert_eq!(result.mode, mode);
@@ -179,11 +184,18 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
         let session = Arc::clone(&session);
         let tools = tools.clone();
         let request = request(&long, RenderMode::Full, 100);
-        std::thread::spawn(move || session.render(&tools, &request, &mut |_| {}))
+        // The number is taken when the request arrives, before the work starts.
+        let job = session.begin();
+        std::thread::spawn(move || session.render(job, &tools, &request, &mut |_| {}))
     };
     std::thread::sleep(Duration::from_millis(500));
     let short_result = session
-        .render(&tools, &request(&short, RenderMode::Quick, 2), &mut |_| {})
+        .render(
+            session.begin(),
+            &tools,
+            &request(&short, RenderMode::Quick, 2),
+            &mut |_| {},
+        )
         .unwrap();
     assert_eq!(short_result.colours, ["#ff0000", "#0000ff"]);
     assert_eq!(background.join().unwrap(), Err(RenderError::Cancelled));
@@ -214,9 +226,66 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
         let session = Arc::clone(&session);
         let tools = tools.clone();
         let request = request(&long, RenderMode::Full, 100);
-        std::thread::spawn(move || session.render(&tools, &request, &mut |_| {}))
+        // The number is taken when the request arrives, before the work starts.
+        let job = session.begin();
+        std::thread::spawn(move || session.render(job, &tools, &request, &mut |_| {}))
     };
     std::thread::sleep(Duration::from_millis(500));
     session.cancel();
     assert_eq!(background.join().unwrap(), Err(RenderError::Cancelled));
+}
+
+#[test]
+fn a_render_stopped_before_its_work_starts_is_never_kept() {
+    let Some(tools) = tools() else { return };
+    let dir = TempDir::new().unwrap();
+    let clip = red_blue(&tools, dir.path());
+    let session = Session::default();
+    let save = |name: &str| {
+        session.save(&SaveRequest {
+            path: dir.path().join(name),
+            layout: LayoutChoice::Strip,
+            hole: 0,
+            size: "hd".into(),
+        })
+    };
+
+    // The window asked for a render, then cancelled; the cancel ran before
+    // the render's work started.
+    let job = session.begin();
+    session.cancel();
+    let late = session.render(
+        job,
+        &tools,
+        &request(&clip, RenderMode::Quick, 2),
+        &mut |_| {},
+    );
+    assert_eq!(late, Err(RenderError::Cancelled));
+    assert_eq!(
+        save("cancelled.json").unwrap_err(),
+        "there is no barcode to save yet"
+    );
+
+    // Two renders, the older one's work starting last: the newer one is kept.
+    let older = session.begin();
+    let newer = session.begin();
+    let newer_result = session
+        .render(
+            newer,
+            &tools,
+            &request(&clip, RenderMode::Quick, 4),
+            &mut |_| {},
+        )
+        .unwrap();
+    assert_eq!(newer_result.colours.len(), 4);
+    let older_result = session.render(
+        older,
+        &tools,
+        &request(&clip, RenderMode::Quick, 2),
+        &mut |_| {},
+    );
+    assert_eq!(older_result, Err(RenderError::Cancelled));
+    save("kept.json").unwrap();
+    let json = std::fs::read_to_string(dir.path().join("kept.json")).unwrap();
+    assert_eq!(json.matches("\"colour\"").count(), 4, "{json}");
 }

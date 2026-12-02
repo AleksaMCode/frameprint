@@ -20,6 +20,7 @@ class FakeRender {
   calls: {
     request: RenderRequest;
     progress: (p: Progress) => void;
+    wanted: () => boolean;
     finish: (r: RenderResult) => void;
     fail: (e: unknown) => void;
   }[] = [];
@@ -27,9 +28,10 @@ class FakeRender {
   readonly render = (
     request: RenderRequest,
     progress: (p: Progress) => void,
+    wanted: () => boolean,
   ): Promise<RenderResult> =>
     new Promise((finish, fail) => {
-      this.calls.push({ request, progress, finish, fail });
+      this.calls.push({ request, progress, wanted, finish, fail });
     });
 }
 
@@ -130,5 +132,23 @@ describe("Pipeline", () => {
     await run;
     expect(events.errors).toEqual([]);
     expect(events.results).toEqual([]);
+  });
+
+  it("tells the render whether its run is still wanted", async () => {
+    const fake = new FakeRender();
+    const pipeline = new Pipeline(fake.render, recorder());
+    void pipeline.run(REQUEST);
+    await settle();
+    const first = fake.calls[0];
+    expect(first?.wanted()).toBe(true);
+    pipeline.stop();
+    expect(first?.wanted()).toBe(false);
+
+    void pipeline.run(REQUEST);
+    await settle();
+    const second = fake.calls[1];
+    expect(second?.wanted()).toBe(true);
+    void pipeline.run(REQUEST);
+    expect(second?.wanted()).toBe(false);
   });
 });

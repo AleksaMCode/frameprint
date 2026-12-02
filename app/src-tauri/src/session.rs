@@ -76,21 +76,34 @@ pub struct Session {
 }
 
 impl Session {
-    /// Computes the barcode for `request`, replacing any render in progress.
-    /// Progress goes to `progress`, throttled. The result becomes the one
-    /// [`Session::save`] writes, unless a newer render started meanwhile.
+    /// Starts a render, stopping every older one, and returns the number to
+    /// pass to [`Session::render`]. Taken when the window's request arrives,
+    /// so a later [`Session::cancel`] or render always replaces it, however
+    /// late the work itself starts.
+    pub fn begin(&self) -> u64 {
+        self.jobs.start()
+    }
+
+    /// Computes the barcode for `request` as render `job` (from
+    /// [`Session::begin`]). Progress goes to `progress`, throttled. The result
+    /// becomes the one [`Session::save`] writes, unless a newer render began
+    /// or a cancel came meanwhile.
     ///
     /// # Errors
     ///
     /// [`RenderError::Cancelled`] when a newer render or [`Session::cancel`]
-    /// replaced this one, [`RenderError::Failed`] for anything else.
+    /// replaced this one, even before it started; [`RenderError::Failed`] for
+    /// anything else.
     pub fn render(
         &self,
+        job: u64,
         tools: &Tools,
         request: &RenderRequest,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<RenderResult, RenderError> {
-        let job = self.jobs.start();
+        if !self.jobs.is_current(job) {
+            return Err(RenderError::Cancelled);
+        }
         let options = request.options().map_err(RenderError::Failed)?;
         let mut throttle = Throttle::default();
         let computed = barcode::compute_cancellable(tools, &request.input, &options, &mut |done| {
@@ -257,11 +270,38 @@ mod tests {
     }
 
     #[test]
+    fn a_replaced_or_cancelled_render_stops_before_it_starts() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let session = Session::default();
+        let tools = missing_tools(dir.path());
+        // Stopped before its work began: it never gets as far as FFmpeg,
+        // which would fail here.
+        let cancelled = session.begin();
+        session.cancel();
+        assert_eq!(
+            session.render(cancelled, &tools, &request("film.mkv"), &mut |_| {}),
+            Err(RenderError::Cancelled)
+        );
+        let replaced = session.begin();
+        let newer = session.begin();
+        assert_eq!(
+            session.render(replaced, &tools, &request("film.mkv"), &mut |_| {}),
+            Err(RenderError::Cancelled)
+        );
+        // The newest one runs (and fails, for want of FFmpeg).
+        assert!(matches!(
+            session.render(newer, &tools, &request("film.mkv"), &mut |_| {}),
+            Err(RenderError::Failed(_))
+        ));
+    }
+
+    #[test]
     fn failures_are_described_and_nothing_is_kept() {
         let dir = tempfile::TempDir::new().unwrap();
         let session = Session::default();
         let err = session
             .render(
+                session.begin(),
                 &missing_tools(dir.path()),
                 &request("film.mkv"),
                 &mut |_| {},
@@ -286,7 +326,12 @@ mod tests {
             ..request("film.mkv")
         };
         assert!(matches!(
-            session.render(&missing_tools(dir.path()), &bad, &mut |_| {}),
+            session.render(
+                session.begin(),
+                &missing_tools(dir.path()),
+                &bad,
+                &mut |_| {}
+            ),
             Err(RenderError::Failed(_))
         ));
     }

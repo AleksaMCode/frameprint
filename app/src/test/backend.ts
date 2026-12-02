@@ -103,6 +103,10 @@ export class FakeBackend {
   about: AboutInfo = ABOUT;
   /** Why copying fails, if it does. */
   copyError: string | null = null;
+  /** The last render number handed out. */
+  job = 0;
+  /** While set, begin_render waits for it before answering. */
+  beginGate: Promise<void> | null = null;
 
   /** Replaces Tauri's IPC with this backend. */
   install(): void {
@@ -155,6 +159,9 @@ export class FakeBackend {
         return "missing" in this.ffmpeg
           ? Promise.reject(this.ffmpeg.missing)
           : Promise.resolve(this.ffmpeg.path);
+      case "begin_render":
+        this.job += 1;
+        return (this.beginGate ?? Promise.resolve()).then(() => this.job);
       case "render":
         return new Promise<RenderResult>((resolve, reject) => {
           this.renders.push(

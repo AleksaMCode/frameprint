@@ -20,11 +20,29 @@ pub use about::{AboutInfo, Link};
 pub use protocol::{ProgressEvent, RenderError, RenderRequest, RenderResult, SaveRequest};
 pub use session::{Session, describe, locate_tools};
 
-/// Computes a barcode, replacing any render in progress. Progress is sent
-/// on `on_progress`.
+/// Starts a render, stopping any older one, and returns its number for
+/// [`render`].
+///
+/// Not `async` on purpose: Tauri runs plain commands as soon as they
+/// arrive, like [`cancel`], but an `async` command's body only when the
+/// runtime gets to it. Taking the number here keeps renders and cancels in
+/// the order the window sent them.
+#[tauri::command]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "Tauri hands state to commands by value"
+)]
+fn begin_render(session: State<'_, Arc<Session>>) -> u64 {
+    session.begin()
+}
+
+/// Computes a barcode as render `job` (from [`begin_render`]); it stops
+/// when a newer render begins or [`cancel`] is called, even before it
+/// starts. Progress is sent on `on_progress`.
 #[tauri::command]
 async fn render(
     session: State<'_, Arc<Session>>,
+    job: u64,
     request: RenderRequest,
     on_progress: Channel<ProgressEvent>,
 ) -> Result<RenderResult, RenderError> {
@@ -32,7 +50,7 @@ async fn render(
     // Decoding takes seconds to minutes, so it runs off the async runtime.
     tauri::async_runtime::spawn_blocking(move || {
         let tools = locate_tools().map_err(RenderError::Failed)?;
-        session.render(&tools, &request, &mut |progress| {
+        session.render(job, &tools, &request, &mut |progress| {
             // A closed window stops listening; the render ends anyway.
             let _ = on_progress.send(progress.into());
         })
@@ -121,6 +139,7 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Arc::new(Session::default()))
         .invoke_handler(tauri::generate_handler![
+            begin_render,
             render,
             cancel,
             save,

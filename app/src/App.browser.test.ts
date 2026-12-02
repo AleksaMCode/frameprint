@@ -228,6 +228,35 @@ describe("the main window", () => {
     expect(backend.renders).toHaveLength(1);
   });
 
+  it("numbers each render before sending it", async () => {
+    await openFilm();
+    expect(backend.calls.map((call) => call.cmd).filter((cmd) => cmd.includes("render"))).toEqual([
+      "begin_render",
+      "render",
+    ]);
+    expect(backend.sent("render")[0]?.job).toBe(1);
+    backend.latest.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.sent("render")[1]?.job).toBe(2);
+  });
+
+  it("never sends a render that was cancelled while it was being numbered", async () => {
+    let answer = (): void => undefined;
+    backend.beginGate = new Promise((resolve) => {
+      answer = resolve;
+    });
+    await render(App);
+    await page.getByRole("button", { name: "Open video…" }).click();
+    await expect.poll(() => backend.sent("begin_render").length).toBe(1);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    answer();
+    await settle();
+    expect(backend.sent("render")).toHaveLength(0);
+    expect(backend.sent("cancel")).toHaveLength(1);
+    await expect.element(page.getByRole("progressbar")).not.toBeInTheDocument();
+    expect(document.querySelector(".preview .error")).toBeNull();
+  });
+
   it("says why a render failed", async () => {
     await openFilm();
     backend.latest.fail("could not read film.mkv: ffprobe failed");

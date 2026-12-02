@@ -29,6 +29,8 @@ export interface PipelineEvents {
 export type RenderFunction = (
   request: RenderRequest,
   onProgress: (progress: Progress) => void,
+  /** False once the run has been replaced or stopped. */
+  wanted: () => boolean,
 ) => Promise<RenderResult>;
 
 /** The modes run, in order. */
@@ -52,11 +54,15 @@ export class Pipeline {
     for (const mode of MODES) {
       this.#events.status({ mode, framesDone: 0, framesExpected: 0, decoding: false });
       try {
-        const result = await this.#render({ ...request, mode }, (progress) => {
-          if (current()) {
-            this.#events.status({ mode, ...progress, decoding: true });
-          }
-        });
+        const result = await this.#render(
+          { ...request, mode },
+          (progress) => {
+            if (current()) {
+              this.#events.status({ mode, ...progress, decoding: true });
+            }
+          },
+          current,
+        );
         if (!current()) {
           return;
         }
