@@ -110,6 +110,10 @@ export class FakeBackend {
   /** The mode of the latest finished render: what saving writes. */
   latestMode: Mode | null = null;
   about: AboutInfo = ABOUT;
+  /** Why the About details fail, if they do. */
+  aboutError: string | null = null;
+  /** One gate per about call, in order: each answer waits for its gate. */
+  aboutGates: Promise<void>[] = [];
   /** Why copying fails, if it does. */
   copyError: string | null = null;
   /** The last render number handed out. */
@@ -200,8 +204,14 @@ export class FakeBackend {
         return this.openPath;
       case "plugin:dialog|save":
         return this.savePath;
-      case "about":
-        return this.about;
+      case "about": {
+        // The answer is what the app knew when asked, sent when the gate opens.
+        const info = this.about;
+        const error = this.aboutError;
+        return (this.aboutGates.shift() ?? Promise.resolve()).then(() =>
+          error === null ? info : Promise.reject(error),
+        );
+      }
       case "copy_details":
         return this.copyError === null ? null : Promise.reject(this.copyError);
       case "open_link":

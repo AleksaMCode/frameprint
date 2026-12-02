@@ -11,6 +11,8 @@
   let error = $state("");
   let showLicence = $state(false);
   let copied = $state("");
+  /** Numbers each load, so only the latest one's answer is shown. */
+  let latestLoad = 0;
 
   $effect(() => {
     if (dialog === null) {
@@ -24,15 +26,27 @@
     }
   });
 
-  /** Fresh details on every opening: FFmpeg may have changed. */
+  /**
+   * Fresh details on every opening: FFmpeg may have changed. The last
+   * opening's details are cleared meanwhile, and an answer from an earlier
+   * opening that arrives late is ignored.
+   */
   async function load(): Promise<void> {
+    latestLoad += 1;
+    const mine = latestLoad;
+    info = null;
     showLicence = false;
     copied = "";
     error = "";
     try {
-      info = await api.about();
+      const answer = await api.about();
+      if (mine === latestLoad) {
+        info = answer;
+      }
     } catch (reason) {
-      error = api.errorMessage(reason);
+      if (mine === latestLoad) {
+        error = api.errorMessage(reason);
+      }
     }
   }
 

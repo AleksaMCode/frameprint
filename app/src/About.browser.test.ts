@@ -151,6 +151,53 @@ describe("the About panel", () => {
     expect(backend.sent("about")).toHaveLength(3);
   });
 
+  it("shows the latest details when an older answer arrives last", async () => {
+    let first = (): void => undefined;
+    backend.aboutGates.push(
+      new Promise((resolve) => {
+        first = resolve;
+      }),
+    );
+    const panel = await render(About, { open: true });
+    await expect.element(page.getByText("Loading…")).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).click();
+
+    // Reopened: FFmpeg has gone missing meanwhile; this answer comes first.
+    backend.about = { ...ABOUT, ffmpeg: { Err: "ffmpeg not found on PATH" } };
+    await panel.rerender({ open: true });
+    await expect
+      .element(page.getByText("FFmpeg was not found: ffmpeg not found on PATH"))
+      .toBeVisible();
+
+    // The first opening's answer, from before, arrives last and is ignored.
+    first();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect
+      .element(page.getByText("FFmpeg was not found: ffmpeg not found on PATH"))
+      .toBeVisible();
+    await expect.element(page.getByText(/shipped with frameprint/)).not.toBeInTheDocument();
+  });
+
+  it("does not show the last opening's details, or mix them with a new error", async () => {
+    const panel = await render(About, { open: true });
+    await expect.element(page.getByText("windows x86_64")).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).click();
+
+    let answer = (): void => undefined;
+    backend.aboutGates.push(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    backend.aboutError = "the app is busy";
+    await panel.rerender({ open: true });
+    await expect.element(page.getByText("Loading…")).toBeVisible();
+    await expect.element(page.getByText("windows x86_64")).not.toBeInTheDocument();
+    answer();
+    await expect.element(page.getByText("the app is busy")).toBeVisible();
+    await expect.element(page.getByText("windows x86_64")).not.toBeInTheDocument();
+  });
+
   it("lines up every value in the facts list", async () => {
     await openPanel();
     const starts = [...document.querySelectorAll(".about-facts dd")].map((dd) => {
