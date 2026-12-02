@@ -206,7 +206,9 @@ pub(crate) fn shorten_home_in(text: &str, home: Option<&Path>) -> String {
         // With forward slashes, which Windows also accepts.
         shown.replace('\\', "/"),
     ];
-    let starts_path = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '=');
+    // `:` also starts one, for the `file:<path>` form FFmpeg's inputs are
+    // given in.
+    let starts_path = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '=' | ':');
     let ends_folder = |c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '"' | '\'' | ')');
     let mut text = text.to_owned();
     for spelling in spellings.iter().filter(|spelling| !spelling.is_empty()) {
@@ -430,6 +432,36 @@ mod tests {
         }
         assert_eq!(shorten_home_in(&quoted, None), quoted);
         assert_eq!(shorten_home_in(&quoted, Some(Path::new(""))), quoted);
+    }
+
+    #[test]
+    fn the_home_folder_is_not_spelled_out_in_ffmpeg_inputs() {
+        // FFmpeg's inputs are written `file:<path>`, as plain or quoted parts
+        // of the command lines in the log.
+        let linux = Path::new("/home/alice");
+        assert_eq!(
+            shorten_home_in(
+                "ffmpeg -i file:/home/alice/film.mkv -f rawvideo",
+                Some(linux)
+            ),
+            "ffmpeg -i file:~/film.mkv -f rawvideo"
+        );
+        let windows = Path::new(r"C:\Users\alice");
+        assert_eq!(
+            shorten_home_in(r"ffmpeg -i file:C:\Users\alice\a.mkv", Some(windows)),
+            r"ffmpeg -i file:~\a.mkv"
+        );
+        assert_eq!(
+            shorten_home_in(
+                r#"ffmpeg -i "file:C:\\Users\\alice\\My films\\a.mkv""#,
+                Some(windows)
+            ),
+            r#"ffmpeg -i "file:~\\My films\\a.mkv""#
+        );
+        // Still only as a whole folder.
+        for other in ["file:/home/alice2/a.mkv", "file:/x/home/alice/a.mkv"] {
+            assert_eq!(shorten_home_in(other, Some(linux)), other);
+        }
     }
 
     #[test]
