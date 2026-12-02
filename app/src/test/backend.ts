@@ -123,6 +123,10 @@ export class FakeBackend {
   beginGate: Promise<void> | null = null;
   /** Why showing the log fails, if it does. */
   showLogError: string | null = null;
+  /** Why opening a link fails, if it does. */
+  openLinkError: string | null = null;
+  /** While set, opening a link, copying and showing the log wait for it. */
+  actionGate: Promise<void> | null = null;
 
   /** Replaces Tauri's IPC with this backend. */
   install(): void {
@@ -166,6 +170,13 @@ export class FakeBackend {
   /** The file is dragged away again. */
   async dragLeave(): Promise<void> {
     await emit("tauri://drag-leave", null);
+  }
+
+  /** An action's answer: fails with `error` if set (as when it arrived), once the gate opens. */
+  #action(error: string | null): Promise<null> {
+    return (this.actionGate ?? Promise.resolve()).then(() =>
+      error === null ? null : Promise.reject(error),
+    );
   }
 
   #handle(cmd: string, args: Record<string, unknown>): unknown {
@@ -220,11 +231,11 @@ export class FakeBackend {
         );
       }
       case "copy_details":
-        return this.copyError === null ? null : Promise.reject(this.copyError);
+        return this.#action(this.copyError);
       case "open_link":
-        return null;
+        return this.#action(this.openLinkError);
       case "show_log":
-        return this.showLogError === null ? null : Promise.reject(this.showLogError);
+        return this.#action(this.showLogError);
       case "plugin:log|log":
         return null;
       default:

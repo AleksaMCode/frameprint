@@ -223,6 +223,67 @@ describe("the About panel", () => {
     await expect.element(page.getByText("windows x86_64")).not.toBeInTheDocument();
   });
 
+  /** Holds the actions' answers until the returned function is called. */
+  function holdActions(): () => void {
+    let release = (): void => undefined;
+    backend.actionGate = new Promise((resolve) => {
+      release = resolve;
+    });
+    return release;
+  }
+
+  for (const [action, fail] of [
+    ["a link", () => (backend.openLinkError = "no browser")],
+    ["Show log", () => (backend.showLogError = "no browser")],
+  ] as const) {
+    it(`ignores ${action} failing after the panel was closed and opened again`, async () => {
+      fail();
+      const release = holdActions();
+      const panel = await render(About, { open: true });
+      const button =
+        action === "a link"
+          ? page.getByRole("button", { name: "github.com/AleksaMCode/frameprint" })
+          : page.getByRole("button", { name: "Show", exact: true });
+      await button.click();
+      await page.getByRole("button", { name: "Close" }).click();
+
+      // Opened again, and still loading when the old failure arrives.
+      let answer = (): void => undefined;
+      backend.aboutGates.push(
+        new Promise((resolve) => {
+          answer = resolve;
+        }),
+      );
+      await panel.rerender({ open: true });
+      await expect.element(page.getByText("Loading…")).toBeVisible();
+      release();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await expect.element(page.getByText("Loading…")).toBeVisible();
+      await expect.element(page.getByText("no browser")).not.toBeInTheDocument();
+
+      answer();
+      await expect.element(page.getByText("windows x86_64")).toBeVisible();
+      await expect.element(page.getByText("no browser")).not.toBeInTheDocument();
+    });
+  }
+
+  it("does not say Copied. for a copy from an earlier opening", async () => {
+    const release = holdActions();
+    const panel = await render(About, { open: true });
+    await page.getByRole("button", { name: "Copy details" }).click();
+    await page.getByRole("button", { name: "Close" }).click();
+    await panel.rerender({ open: true });
+    await expect.element(page.getByText("windows x86_64")).toBeVisible();
+
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await expect.element(page.getByRole("status")).toHaveTextContent("");
+
+    // This opening's own copy is still reported.
+    await page.getByRole("button", { name: "Copy details" }).click();
+    await expect.element(page.getByRole("status")).toHaveTextContent("Copied.");
+  });
+
   it("lines up every value in the facts list", async () => {
     await openPanel();
     const starts = [...document.querySelectorAll(".about-facts dd")].map((dd) => {

@@ -54,24 +54,45 @@
     open = false;
   }
 
+  /**
+   * Whether the panel is still showing the opening an action started in.
+   * An action may answer after the panel was closed and opened again; its
+   * feedback then belongs to details no longer shown, and is dropped.
+   */
+  function thisOpening(): () => boolean {
+    const mine = latestLoad;
+    return () => mine === latestLoad;
+  }
+
   function openLink(link: api.Link): void {
+    const current = thisOpening();
     api.openLink(link).catch((reason: unknown) => {
-      error = api.errorMessage(reason);
+      if (current()) {
+        error = api.errorMessage(reason);
+      }
     });
   }
 
   function showLog(): void {
+    const current = thisOpening();
     api.showLog().catch((reason: unknown) => {
-      error = api.errorMessage(reason);
+      if (current()) {
+        error = api.errorMessage(reason);
+      }
     });
   }
 
   async function copyDetails(): Promise<void> {
+    const current = thisOpening();
+    let message: string;
     try {
       await api.copyDetails();
-      copied = "Copied.";
+      message = "Copied.";
     } catch (reason) {
-      copied = `Couldn't copy (${api.errorMessage(reason)}); select the text above instead.`;
+      message = `Couldn't copy (${api.errorMessage(reason)}); select the text above instead.`;
+    }
+    if (current()) {
+      copied = message;
     }
   }
 
