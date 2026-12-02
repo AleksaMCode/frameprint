@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["core", "cli", "xtask"]
+members = ["core", "cli", "app/src-tauri", "xtask"]
 default-members = ["core", "cli"]
 
 [workspace.package]

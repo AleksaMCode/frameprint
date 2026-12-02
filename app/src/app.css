@@ -1,0 +1,255 @@
+:root {
+  --bg: #f4f4f2;
+  --panel: #ffffff;
+  --text: #1d1d1b;
+  --muted: #6b6b66;
+  --line: #deddd8;
+  --accent: #3d5afe;
+  --accent-text: #ffffff;
+  --error: #c62828;
+  --checker-a: #e9e8e4;
+  --checker-b: #f7f7f5;
+  color-scheme: light dark;
+  font-family: system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --panel: #20201e;
+    --text: #ecebe6;
+    --muted: #a3a29c;
+    --line: #34332f;
+    --accent: #8c9eff;
+    --accent-text: #10123a;
+    --error: #ef9a9a;
+    --checker-a: #262624;
+    --checker-b: #1c1c1a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+main {
+  display: grid;
+  grid-template-columns: 280px 1fr;
+  height: 100%;
+}
+
+main.dragging .frame {
+  outline: 3px dashed var(--accent);
+  outline-offset: -12px;
+}
+
+aside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 16px;
+  overflow-y: auto;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: 0.02em;
+}
+
+.tagline,
+.hint {
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+
+.hint {
+  margin-top: -6px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.file {
+  margin: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 0 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
+legend {
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+output {
+  float: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+select,
+input[type="number"],
+button {
+  font: inherit;
+  color: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+input.invalid {
+  border-color: var(--error);
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+button.primary {
+  padding: 10px;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.segmented {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.segmented label {
+  display: block;
+  padding: 6px;
+  text-align: center;
+  cursor: pointer;
+}
+
+.segmented label.checked {
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.segmented input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.save {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 20px;
+  gap: 12px;
+}
+
+.frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+canvas {
+  display: block;
+  /* A checkerboard shows where the wheel is transparent. */
+  background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px 16px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+}
+
+canvas.hidden {
+  display: none;
+}
+
+.empty {
+  color: var(--muted);
+}
+
+footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 56px;
+}
+
+footer p {
+  margin: 0;
+}
+
+.progress {
+  display: grid;
+  grid-template-columns: 180px 1fr auto;
+  gap: 12px;
+  align-items: center;
+}
+
+progress {
+  width: 100%;
+}
+
+.details,
+.notice {
+  color: var(--muted);
+}
+
+.error {
+  color: var(--error);
+}
+
+.banner {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}

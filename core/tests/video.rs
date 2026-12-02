@@ -921,3 +921,61 @@ fn a_video_only_mp4_with_an_edit_list_delay_is_not_padded() {
         );
     }
 }
+
+#[test]
+fn a_render_can_be_cancelled_before_and_during_decoding() {
+    use frameprint_core::barcode::{self, Error, Options};
+    use std::ops::ControlFlow;
+    use std::time::{Duration, Instant};
+    let Some(tools) = tools() else { return };
+    // Five minutes of video: decoding it all would take far longer than the
+    // time allowed below.
+    let clip = tools.make_clip(
+        "long.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=300",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "5",
+        ],
+    );
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    let options = Options {
+        crop: barcode::CropMode::Off,
+        ..Options::new(100)
+    };
+
+    let mut calls = Vec::new();
+    let before = barcode::compute_cancellable(&barcode_tools, &clip, &options, &mut |progress| {
+        calls.push(progress.frames_done);
+        ControlFlow::Break(())
+    });
+    assert!(matches!(before, Err(Error::Cancelled)), "{before:?}");
+    assert_eq!(calls, [0], "nothing may be decoded");
+
+    let started = Instant::now();
+    let mut seen = 0;
+    let during = barcode::compute_cancellable(&barcode_tools, &clip, &options, &mut |progress| {
+        seen = progress.frames_done;
+        assert_eq!(progress.frames_expected, 7500);
+        if progress.frames_done >= 50 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    assert!(matches!(during, Err(Error::Cancelled)), "{during:?}");
+    assert_eq!(seen, 50);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
+}

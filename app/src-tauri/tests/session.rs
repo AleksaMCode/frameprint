@@ -1,0 +1,222 @@
+//! The app's session with the real FFmpeg sidecars: what the window gets
+//! for a render, saving, and renders replaced or cancelled part-way.
+//!
+//! Skipped when the sidecars are missing, unless `FRAMEPRINT_REQUIRE_FFMPEG=1`
+//! (as in CI).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test setup helpers: a failed setup must fail the test"
+)]
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use frameprint_app::protocol::{ColourMethod, CropChoice, LayoutChoice, RenderMode};
+use frameprint_app::{RenderError, RenderRequest, SaveRequest, Session};
+use frameprint_core::barcode::Tools;
+use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
+use tempfile::TempDir;
+
+/// The sidecars, or `None` (test skipped) when they are not installed.
+fn tools() -> Option<Tools> {
+    let binaries = Path::new(env!("CARGO_MANIFEST_DIR")).join("binaries");
+    let ffmpeg = binaries.join(Tool::Ffmpeg.sidecar_file_name(TARGET_TRIPLE));
+    let ffprobe = binaries.join(Tool::Ffprobe.sidecar_file_name(TARGET_TRIPLE));
+    if ffmpeg.is_file() && ffprobe.is_file() {
+        return Some(Tools { ffmpeg, ffprobe });
+    }
+    assert!(
+        std::env::var_os("FRAMEPRINT_REQUIRE_FFMPEG").is_none_or(|v| v != "1"),
+        "FFmpeg sidecars are missing; run `cargo xtask fetch-ffmpeg`"
+    );
+    eprintln!("skipped: FFmpeg sidecars are not installed");
+    None
+}
+
+/// Runs ffmpeg with `args` to write `name` in `dir`.
+fn make_clip(tools: &Tools, dir: &Path, name: &str, args: &[&str]) -> PathBuf {
+    let path = dir.join(name);
+    let mut output = OsString::from("file:");
+    output.push(&path);
+    let result = Command::new(&tools.ffmpeg)
+        .args(["-v", "error", "-y"])
+        .args(args)
+        .args([
+            "-threads",
+            "1",
+            "-fflags",
+            "+bitexact",
+            "-flags",
+            "+bitexact",
+        ])
+        .arg(output)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "making {name} failed: {}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    path
+}
+
+/// 1 s red then 1 s blue, lossless, every frame a keyframe.
+fn red_blue(tools: &Tools, dir: &Path) -> PathBuf {
+    make_clip(
+        tools,
+        dir,
+        "red-blue.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=160x90:r=24:d=1,format=gbrp",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    )
+}
+
+/// Five minutes of video, far longer to decode than the tests wait.
+fn long_clip(tools: &Tools, dir: &Path) -> PathBuf {
+    make_clip(
+        tools,
+        dir,
+        "long.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=300",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "5",
+        ],
+    )
+}
+
+fn request(input: &Path, mode: RenderMode, stripes: u32) -> RenderRequest {
+    RenderRequest {
+        input: input.to_path_buf(),
+        mode,
+        stripes,
+        method: ColourMethod::Average,
+        k: 5,
+        vibrance: 1.0,
+        crop: CropChoice::Auto,
+    }
+}
+
+#[test]
+fn quick_then_full_render_and_save() {
+    let Some(tools) = tools() else { return };
+    let dir = TempDir::new().unwrap();
+    let clip = red_blue(&tools, dir.path());
+    let session = Session::default();
+    let expected = [
+        "#ff0000", "#ff0000", "#ff0000", "#ff0000", "#0000ff", "#0000ff", "#0000ff", "#0000ff",
+    ];
+
+    for mode in [RenderMode::Quick, RenderMode::Full] {
+        let mut reports = Vec::new();
+        let result = session
+            .render(&tools, &request(&clip, mode, 8), &mut |p| reports.push(p))
+            .unwrap();
+        assert_eq!(result.colours, expected, "{mode:?}");
+        assert_eq!(result.mode, mode);
+        assert_eq!(result.duration_ms, 2000);
+        assert_eq!(result.crop, None);
+        // The first report comes before decoding, the last at the end.
+        assert_eq!(reports.first().map(|p| p.frames_done), Some(0));
+        let last = reports.last().unwrap();
+        assert_eq!(last.frames_done, last.frames_expected);
+    }
+
+    let png = dir.path().join("barcode.png");
+    let saved = session
+        .save(&SaveRequest {
+            path: png.clone(),
+            layout: LayoutChoice::Strip,
+            hole: 0,
+            size: "8x2".into(),
+        })
+        .unwrap();
+    assert_eq!(saved, "png");
+    let mut reader = png::Decoder::new(std::io::Cursor::new(std::fs::read(&png).unwrap()))
+        .read_info()
+        .unwrap();
+    assert_eq!((reader.info().width, reader.info().height), (8, 2));
+    let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(&pixels[..3], [255, 0, 0]);
+    assert_eq!(&pixels[21..24], [0, 0, 255]);
+}
+
+#[test]
+fn a_newer_render_or_a_cancel_stops_the_running_one() {
+    let Some(tools) = tools() else { return };
+    let dir = TempDir::new().unwrap();
+    let long = long_clip(&tools, dir.path());
+    let short = red_blue(&tools, dir.path());
+    let session = Arc::new(Session::default());
+
+    // Start a long full render, then a short one: the long one stops.
+    let started = Instant::now();
+    let background = {
+        let session = Arc::clone(&session);
+        let tools = tools.clone();
+        let request = request(&long, RenderMode::Full, 100);
+        std::thread::spawn(move || session.render(&tools, &request, &mut |_| {}))
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    let short_result = session
+        .render(&tools, &request(&short, RenderMode::Quick, 2), &mut |_| {})
+        .unwrap();
+    assert_eq!(short_result.colours, ["#ff0000", "#0000ff"]);
+    assert_eq!(background.join().unwrap(), Err(RenderError::Cancelled));
+    assert!(
+        started.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // The short render is what gets saved, not the replaced one.
+    let json = dir.path().join("stripes.json");
+    session
+        .save(&SaveRequest {
+            path: json.clone(),
+            layout: LayoutChoice::Strip,
+            hole: 0,
+            size: "hd".into(),
+        })
+        .unwrap();
+    assert!(
+        std::fs::read_to_string(&json)
+            .unwrap()
+            .contains("\"input\": \"red-blue.mkv\"")
+    );
+
+    // A cancel stops a render too.
+    let background = {
+        let session = Arc::clone(&session);
+        let tools = tools.clone();
+        let request = request(&long, RenderMode::Full, 100);
+        std::thread::spawn(move || session.render(&tools, &request, &mut |_| {}))
+    };
+    std::thread::sleep(Duration::from_millis(500));
+    session.cancel();
+    assert_eq!(background.join().unwrap(), Err(RenderError::Cancelled));
+}

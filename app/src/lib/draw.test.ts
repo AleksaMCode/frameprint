@@ -1,0 +1,93 @@
+import { describe, expect, it } from "vitest";
+import { parseHex, runs, stripeForColumn, wheelPieces, type Piece } from "./draw";
+
+const RED = "#ff0000";
+const GREEN = "#00ff00";
+const BLUE = "#0000ff";
+
+/** The colour seen at `turn` when `pieces` are painted in order. */
+function visible(pieces: readonly Piece[], turn: number): string | undefined {
+  return pieces
+    .toReversed()
+    .find(({ start, end }) => [turn - 1, turn, turn + 1].some((t) => start < t && t < end))?.colour;
+}
+
+const sequences: string[][] = [
+  [RED, BLUE],
+  [RED, GREEN, BLUE, BLUE],
+  [BLUE, RED, RED, RED, RED],
+  [...Array<string>(9).fill(RED), BLUE],
+  Array.from({ length: 50 }, (_, i) => [RED, GREEN, BLUE][Math.floor(i / 3) % 3] ?? RED),
+];
+
+describe("runs", () => {
+  it("merges equal neighbours", () => {
+    expect(runs([RED, RED, BLUE, RED])).toEqual([
+      { first: 0, length: 2, colour: RED },
+      { first: 2, length: 1, colour: BLUE },
+      { first: 3, length: 1, colour: RED },
+    ]);
+    expect(runs([])).toEqual([]);
+  });
+});
+
+describe("stripeForColumn", () => {
+  it("stretches and samples like the PNG", () => {
+    const columns = (width: number, count: number): number[] =>
+      Array.from({ length: width }, (_, x) => stripeForColumn(x, width, count));
+    expect(columns(8, 2)).toEqual([0, 0, 0, 0, 1, 1, 1, 1]);
+    expect(columns(7, 3)).toEqual([0, 0, 0, 1, 1, 2, 2]);
+    expect(columns(3, 6)).toEqual([0, 2, 4]);
+  });
+});
+
+describe("wheelPieces", () => {
+  it("shows every stripe exactly over its own slice", () => {
+    for (const colours of sequences) {
+      const pieces = wheelPieces(colours);
+      const samples = colours.length * 40;
+      for (let j = 0; j < samples; j += 1) {
+        const turn = (j + 0.5) / samples;
+        expect(visible(pieces, turn), `${colours.join()} at ${turn}`).toBe(
+          colours[Math.floor((j * colours.length) / samples)],
+        );
+      }
+    }
+  });
+
+  it("puts solid colour under every border", () => {
+    for (const colours of sequences) {
+      const pieces = wheelPieces(colours);
+      for (const run of runs(colours)) {
+        const border = run.first / colours.length;
+        const top = pieces.findLastIndex(({ start, end }) =>
+          [border, border + 1].some((t) => Math.abs(start - t) < 1e-12 || Math.abs(end - t) < 1e-12),
+        );
+        const below = pieces
+          .slice(0, top)
+          .some(({ start, end }) => [border - 1, border, border + 1].some((t) => start < t && t < end));
+        expect(below, `${colours.join()} at ${border}`).toBe(true);
+      }
+    }
+  });
+
+  it("matches the SVG pieces for a known wheel", () => {
+    expect(wheelPieces([RED, GREEN, BLUE, BLUE])).toEqual([
+      { start: 0, end: 0.375, colour: RED },
+      { start: 0.25, end: 0.75, colour: GREEN },
+      { start: 0.5, end: 1.125, colour: BLUE },
+      { start: 0, end: 0.25, colour: RED },
+    ]);
+  });
+
+  it("draws a single colour as one piece reaching all the way round", () => {
+    expect(wheelPieces([RED, RED])).toEqual([{ start: 0, end: 1.5, colour: RED }]);
+  });
+});
+
+describe("parseHex", () => {
+  it("reads #rrggbb", () => {
+    expect(parseHex("#ff8000")).toEqual([255, 128, 0]);
+    expect(parseHex("#000000")).toEqual([0, 0, 0]);
+  });
+});

@@ -1,0 +1,81 @@
+// Typed calls to the app's Rust commands. The shapes match
+// src-tauri/src/protocol.rs.
+
+import { Channel, invoke } from "@tauri-apps/api/core";
+import type { Layout } from "./draw";
+
+export type Mode = "quick" | "full";
+export type Method = "average" | "dominant";
+export type CropChoice = "auto" | "off";
+
+export interface RenderRequest {
+  input: string;
+  mode: Mode;
+  stripes: number;
+  method: Method;
+  k: number;
+  vibrance: number;
+  crop: CropChoice;
+}
+
+export interface RenderResult {
+  colours: string[];
+  crop: string | null;
+  durationMs: number;
+  mode: Mode;
+}
+
+export type RenderError = { kind: "cancelled" } | { kind: "failed"; message: string };
+
+export interface Progress {
+  framesDone: number;
+  framesExpected: number;
+}
+
+export interface SaveRequest {
+  path: string;
+  layout: Layout;
+  hole: number;
+  size: string;
+}
+
+/**
+ * Computes a barcode, replacing any render in progress. Rejects with a
+ * {@link RenderError}.
+ */
+export function render(request: RenderRequest, onProgress: (progress: Progress) => void): Promise<RenderResult> {
+  const channel = new Channel<Progress>();
+  channel.onmessage = onProgress;
+  return invoke<RenderResult>("render", { request, onProgress: channel });
+}
+
+/** Stops the render in progress, if any. */
+export function cancel(): Promise<void> {
+  return invoke("cancel");
+}
+
+/** Saves the latest barcode; resolves to the format's extension. */
+export function save(request: SaveRequest): Promise<string> {
+  return invoke<string>("save", { request });
+}
+
+/** Where ffmpeg is; rejects with the reason it cannot be found. */
+export function ffmpegPath(): Promise<string> {
+  return invoke<string>("ffmpeg_path");
+}
+
+/** True for the error a replaced or cancelled render rejects with. */
+export function isCancelled(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "kind" in error && error.kind === "cancelled";
+}
+
+/** A readable message for any rejection. */
+export function errorMessage(error: unknown): string {
+  if (typeof error === "string") {
+    return error;
+  }
+  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
+    return error.message;
+  }
+  return String(error);
+}

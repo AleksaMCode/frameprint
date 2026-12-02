@@ -10,6 +10,7 @@
 //! every stripe.
 
 use std::fmt;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
@@ -20,6 +21,10 @@ use crate::dominant::{self, Cluster, Sampler};
 use crate::video::{
     self, ChunkPlan, Crop, Frame, FrameRequest, Progress, detect_crop, probe, read_frames,
 };
+
+/// Most stripes a barcode may have: far more than any image is wide, and
+/// more than the frames of most films.
+pub const MAX_STRIPES: u32 = 100_000;
 
 /// Width frames are decoded at for analysis. Averaging only needs a small
 /// picture, and small frames make decoding much cheaper to pass around.
@@ -42,6 +47,9 @@ pub enum Error {
     /// The dominant-colour settings are out of range.
     #[error("invalid dominant-colour settings: {0}")]
     InvalidSettings(String),
+    /// The caller stopped the work (see [`compute_cancellable`]).
+    #[error("cancelled")]
+    Cancelled,
     /// A manual crop does not fit inside the video frame.
     #[error("crop {crop} does not fit inside the {width}×{height} video")]
     CropOutsideFrame {
@@ -414,6 +422,27 @@ pub fn compute(
     options: &Options,
     progress: &mut dyn FnMut(Progress),
 ) -> Result<Barcode, Error> {
+    compute_cancellable(tools, input, options, &mut |done| {
+        progress(done);
+        ControlFlow::Continue(())
+    })
+}
+
+/// Like [`compute`], but `progress` can stop the work by returning
+/// [`ControlFlow::Break`]: `ffmpeg` is stopped at once and
+/// [`Error::Cancelled`] is returned. `progress` is also called once with no
+/// frames done when decoding is about to start, after probing and crop
+/// detection, so a cancelled job never starts decoding.
+///
+/// # Errors
+///
+/// As [`compute`], plus [`Error::Cancelled`].
+pub fn compute_cancellable(
+    tools: &Tools,
+    input: &Path,
+    options: &Options,
+    progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+) -> Result<Barcode, Error> {
     if options.method == Method::Dominant {
         options
             .dominant
@@ -460,12 +489,23 @@ pub fn compute(
             Collector::Dominant(Box::new(DominantCollector::new(plan, options.dominant)))
         }
     };
+    let mut report = |frames_done| {
+        progress(Progress {
+            frames_done,
+            frames_expected: expected,
+        })
+        .is_break()
+        .then_some(Error::Cancelled)
+    };
+    if let Some(cancelled) = report(0) {
+        return Err(cancelled);
+    }
+    // Returning early drops the frames, which stops ffmpeg.
     for (done, frame) in (1_u64..).zip(read_frames(&tools.ffmpeg, &request)?) {
         collector.add_frame(&frame?);
-        progress(Progress {
-            frames_done: done,
-            frames_expected: expected,
-        });
+        if let Some(cancelled) = report(done) {
+            return Err(cancelled);
+        }
     }
     let colours = collector.finish().ok_or_else(|| Error::NoFrames {
         input: input.to_path_buf(),

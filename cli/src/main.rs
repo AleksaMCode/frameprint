@@ -3,7 +3,7 @@
 
 use std::ffi::OsString;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
@@ -12,9 +12,9 @@ use clap::{CommandFactory, Parser};
 use frameprint_core::barcode::{self, CropMode, Method, Mode, Options, Tools};
 use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
+use frameprint_core::output::{self, Format};
 use frameprint_core::render::{self, Layout, Size};
 use frameprint_core::video::Progress;
-use frameprint_core::{json, svg};
 
 /// Turns a video into a movie barcode: every slice of time becomes one
 /// stripe, coloured with the average or the dominant colour of its frames.
@@ -58,7 +58,7 @@ struct Args {
 
     /// Number of stripes, each one slice of time; they are stretched or
     /// sampled to fit the width [default: the image width]
-    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=MAX_STRIPES))]
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(barcode::MAX_STRIPES)))]
     stripes: Option<u32>,
 
     /// Print resolution, in dots per inch: stored in a PNG, and sets an SVG's
@@ -110,32 +110,8 @@ struct Args {
     quiet: bool,
 }
 
-/// File formats, chosen by the output's extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Png,
-    Svg,
-    Json,
-}
-
-impl Format {
-    /// The format for `path`'s extension, in any case.
-    fn of(path: &Path) -> Option<Self> {
-        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        match extension.as_str() {
-            "png" => Some(Self::Png),
-            "svg" => Some(Self::Svg),
-            "json" => Some(Self::Json),
-            _ => None,
-        }
-    }
-}
-
 /// Default side of a wheel's square image.
 const WHEEL_SIDE: u32 = 1080;
-
-/// Most stripes accepted.
-const MAX_STRIPES: i64 = 100_000;
 
 /// Accepted image sides: 1 to the renderer's limit.
 fn side() -> clap::builder::RangedI64ValueParser<u32> {
@@ -294,18 +270,7 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
 
     let layout = args.layout();
     for path in &args.output {
-        match Format::of(path) {
-            Some(Format::Png) => render::draw(&barcode.colours, layout, size.width, size.height)?
-                .with_dpi(size.dpi)
-                .save_png(path)?,
-            Some(Format::Svg) => {
-                render::save_text(path, &svg::draw(&barcode.colours, layout, size)?)?;
-            }
-            Some(Format::Json) => {
-                render::save_text(path, &json::stripes(&barcode, &options, &args.input))?;
-            }
-            None => anyhow::bail!("cannot tell the format of {}", path.display()),
-        }
+        output::write(path, &barcode, &options, &args.input, layout, size)?;
     }
     let crop = barcode
         .crop
@@ -599,14 +564,6 @@ mod tests {
         );
         let err = parse(&["film.mkv", "-o", "out.png", "--layout", "spiral"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
-    }
-
-    #[test]
-    fn formats_come_from_the_extension() {
-        assert_eq!(Format::of(Path::new("a/b.PnG")), Some(Format::Png));
-        assert_eq!(Format::of(Path::new("b.json")), Some(Format::Json));
-        assert_eq!(Format::of(Path::new("b.svgz")), None);
-        assert_eq!(Format::of(Path::new("b")), None);
     }
 
     #[test]

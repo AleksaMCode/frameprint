@@ -1,0 +1,304 @@
+<script lang="ts">
+  import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
+  import { onMount } from "svelte";
+  import * as api from "./lib/api";
+  import { draw, type Layout } from "./lib/draw";
+  import { fileName, formatDuration, percent, saveName } from "./lib/format";
+  import { Pipeline, type Status } from "./lib/pipeline";
+
+  const VIDEO_EXTENSIONS = ["mkv", "mp4", "m4v", "mov", "avi", "webm", "wmv", "mpg", "mpeg", "ts", "m2ts", "flv", "ogv"];
+
+  const SIZES = [
+    { value: "hd", label: "HD · 1920 × 1080" },
+    { value: "4k", label: "4K · 3840 × 2160" },
+    { value: "a3", label: "A3 print · 300 DPI" },
+    { value: "a2", label: "A2 print · 300 DPI" },
+    { value: "1080x1080", label: "Square · 1080 × 1080" },
+    { value: "3000x3000", label: "Square · 3000 × 3000" },
+  ] as const;
+
+  /** Width ÷ height of each size, for the preview's shape. */
+  const RATIOS: Record<string, number> = {
+    hd: 16 / 9,
+    "4k": 16 / 9,
+    a3: 4961 / 3508,
+    a2: 7016 / 4961,
+    "1080x1080": 1,
+    "3000x3000": 1,
+  };
+
+  // What to render.
+  let input = $state<string | null>(null);
+  let method = $state<api.Method>("average");
+  let k = $state(5);
+  let vibrance = $state(1);
+  let crop = $state<api.CropChoice>("auto");
+  let stripes = $state(1920);
+  // How to show and save it.
+  let layout = $state<Layout>("strip");
+  let hole = $state(20);
+  let size = $state<string>("hd");
+
+  let result = $state<api.RenderResult | null>(null);
+  let status = $state<Status | null>(null);
+  let error = $state("");
+  let notice = $state("");
+  let ffmpegMissing = $state("");
+  let dragging = $state(false);
+  let canvas = $state<HTMLCanvasElement | null>(null);
+  let frame = $state<HTMLDivElement | null>(null);
+  let frameWidth = $state(0);
+  let frameHeight = $state(0);
+
+  const pipeline = new Pipeline(api.render, {
+    status: (next) => (status = next),
+    result: (next) => (result = next),
+    error: (message) => (error = message),
+  });
+
+  const ratio = $derived(layout === "wheel" ? 1 : (RATIOS[size] ?? 16 / 9));
+  const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
+
+  // Re-render when a setting that changes the colours changes (layout, hole
+  // and size only redraw). The short delay means dragging a slider or typing
+  // a number starts one render, not one per step.
+  $effect(() => {
+    if (input === null || !stripesValid) {
+      return;
+    }
+    const request = { input, stripes, method, k, vibrance, crop };
+    const timer = setTimeout(() => {
+      error = "";
+      notice = "";
+      void pipeline.run(request);
+    }, 250);
+    return () => clearTimeout(timer);
+  });
+
+  // Fit the preview into its frame at the chosen shape, at full pixel
+  // density, and draw it.
+  $effect(() => {
+    if (canvas === null) {
+      return;
+    }
+    const scale = window.devicePixelRatio || 1;
+    const width = Math.max(1, Math.min(frameWidth, frameHeight * ratio));
+    const height = Math.max(1, width / ratio);
+    canvas.style.width = `${width}px`;
+    canvas.style.height = `${height}px`;
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const context = canvas.getContext("2d");
+    if (context !== null && result !== null) {
+      draw(context, result.colours, layout, hole);
+    }
+  });
+
+  onMount(() => {
+    api.ffmpegPath().catch((reason: unknown) => (ffmpegMissing = api.errorMessage(reason)));
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry !== undefined) {
+        frameWidth = entry.contentRect.width;
+        frameHeight = entry.contentRect.height;
+      }
+    });
+    if (frame !== null) {
+      observer.observe(frame);
+    }
+    const unlisten = getCurrentWebview().onDragDropEvent((event) => {
+      if (event.payload.type === "over" || event.payload.type === "enter") {
+        dragging = true;
+      } else if (event.payload.type === "drop") {
+        dragging = false;
+        const [path] = event.payload.paths;
+        if (path !== undefined) {
+          choose(path);
+        }
+      } else {
+        dragging = false;
+      }
+    });
+    return () => {
+      observer.disconnect();
+      void unlisten.then((stop) => stop());
+    };
+  });
+
+  function choose(path: string): void {
+    if (path !== input) {
+      result = null;
+      input = path;
+    }
+  }
+
+  async function openVideo(): Promise<void> {
+    const path = await open({
+      multiple: false,
+      directory: false,
+      filters: [
+        { name: "Videos", extensions: VIDEO_EXTENSIONS },
+        { name: "All files", extensions: ["*"] },
+      ],
+    });
+    if (path !== null) {
+      choose(path);
+    }
+  }
+
+  async function stop(): Promise<void> {
+    pipeline.stop();
+    await api.cancel();
+  }
+
+  async function saveAs(extension: "png" | "svg" | "json"): Promise<void> {
+    if (input === null || result === null) {
+      return;
+    }
+    const names = { png: "PNG image", svg: "SVG drawing", json: "Stripe data (JSON)" };
+    const path = await saveDialog({
+      defaultPath: saveName(input, extension),
+      filters: [{ name: names[extension], extensions: [extension] }],
+    });
+    if (path === null) {
+      return;
+    }
+    error = "";
+    notice = "Saving…";
+    try {
+      await api.save({ path, layout, hole, size });
+      const preview = result.mode === "quick" ? " (from the quick preview; the full render isn't finished)" : "";
+      notice = `Saved ${fileName(path)}${preview}`;
+    } catch (reason) {
+      notice = "";
+      error = api.errorMessage(reason);
+    }
+  }
+
+  function describe(current: Status): string {
+    const name = current.mode === "quick" ? "Quick preview" : "Full render";
+    if (!current.decoding) {
+      return current.mode === "quick" ? "Reading the video…" : `${name}: starting…`;
+    }
+    return `${name}: ${percent(current.framesDone, current.framesExpected)}%`;
+  }
+</script>
+
+<main class:dragging>
+  <aside>
+    <header>
+      <h1>frameprint</h1>
+      <p class="tagline">A whole film in one image.</p>
+    </header>
+
+    <button class="primary" type="button" onclick={openVideo}>Open video…</button>
+    <p class="hint">or drop a video on the window</p>
+
+    {#if input !== null}
+      <p class="file" title={input}>{fileName(input)}</p>
+    {/if}
+
+    <fieldset>
+      <legend>Colours</legend>
+      <label>
+        Stripe colour
+        <select bind:value={method}>
+          <option value="average">Average</option>
+          <option value="dominant">Dominant</option>
+        </select>
+      </label>
+      {#if method === "dominant"}
+        <label>
+          Clusters <output>{k}</output>
+          <input type="range" min="3" max="8" step="1" bind:value={k} />
+        </label>
+        <label>
+          Vibrance <output>{vibrance.toFixed(1)}</output>
+          <input type="range" min="0" max="3" step="0.1" bind:value={vibrance} />
+        </label>
+      {/if}
+      <label>
+        Black bars
+        <select bind:value={crop}>
+          <option value="auto">Crop automatically</option>
+          <option value="off">Keep</option>
+        </select>
+      </label>
+      <label>
+        Stripes
+        <input type="number" min="1" max="100000" step="1" bind:value={stripes} class:invalid={!stripesValid} />
+      </label>
+    </fieldset>
+
+    <fieldset>
+      <legend>Layout</legend>
+      <div class="segmented" role="radiogroup" aria-label="Layout">
+        <label class:checked={layout === "strip"}><input type="radio" value="strip" bind:group={layout} />Strip</label>
+        <label class:checked={layout === "wheel"}><input type="radio" value="wheel" bind:group={layout} />Wheel</label>
+      </div>
+      {#if layout === "wheel"}
+        <label>
+          Hole <output>{hole}%</output>
+          <input type="range" min="0" max="90" step="1" bind:value={hole} />
+        </label>
+      {/if}
+    </fieldset>
+
+    <fieldset>
+      <legend>Save</legend>
+      <label>
+        Size
+        <select bind:value={size}>
+          {#each SIZES as option (option.value)}
+            <option value={option.value}>{option.label}</option>
+          {/each}
+        </select>
+      </label>
+      <div class="save">
+        <button type="button" disabled={result === null} onclick={() => saveAs("png")}>PNG</button>
+        <button type="button" disabled={result === null} onclick={() => saveAs("svg")}>SVG</button>
+        <button type="button" disabled={result === null} onclick={() => saveAs("json")}>JSON</button>
+      </div>
+    </fieldset>
+  </aside>
+
+  <section class="preview">
+    {#if ffmpegMissing}
+      <p class="banner error">FFmpeg was not found, so videos can't be read: {ffmpegMissing}</p>
+    {/if}
+
+    <div class="frame" bind:this={frame}>
+      {#if result === null}
+        <div class="empty">
+          {#if input === null}
+            <p>Open or drop a video to see its barcode.</p>
+          {:else if status === null && !error}
+            <p>Waiting…</p>
+          {/if}
+        </div>
+      {/if}
+      <canvas bind:this={canvas} class:hidden={result === null} aria-label="Barcode preview"></canvas>
+    </div>
+
+    <footer>
+      {#if status !== null}
+        <div class="progress">
+          <span>{describe(status)}</span>
+          <progress max="100" value={status.decoding ? percent(status.framesDone, status.framesExpected) : undefined}></progress>
+          <button type="button" onclick={stop}>Cancel</button>
+        </div>
+      {/if}
+      {#if error}
+        <p class="error">{error}</p>
+      {:else if notice}
+        <p class="notice">{notice}</p>
+      {/if}
+      {#if result !== null}
+        <p class="details">
+          {result.mode === "quick" ? "Quick preview" : "Full render"} · {result.colours.length} stripes ·
+          {formatDuration(result.durationMs)} · {result.crop === null ? "no crop" : `crop ${result.crop}`}
+        </p>
+      {/if}
+    </footer>
+  </section>
+</main>

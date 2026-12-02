@@ -1,0 +1,356 @@
+//! What the window sends to the app and gets back, as JSON. Field names are
+//! camelCase to match the TypeScript side.
+
+use std::path::PathBuf;
+
+use frameprint_core::barcode::{self, Barcode, CropMode, Method, Mode, Options};
+use frameprint_core::dominant;
+use frameprint_core::render::{Layout, MAX_HOLE, Size};
+use frameprint_core::video::Progress;
+use serde::{Deserialize, Serialize};
+
+/// How much of the video to decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RenderMode {
+    /// Keyframes only: a fast preview.
+    Quick,
+    /// Every frame.
+    Full,
+}
+
+impl From<RenderMode> for Mode {
+    fn from(mode: RenderMode) -> Self {
+        match mode {
+            RenderMode::Quick => Self::Quick,
+            RenderMode::Full => Self::Full,
+        }
+    }
+}
+
+/// How each stripe's colour is chosen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColourMethod {
+    /// The average colour, in linear light.
+    Average,
+    /// The dominant colour.
+    Dominant,
+}
+
+/// What to do about black bars.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CropChoice {
+    /// Detect and crop them.
+    Auto,
+    /// Keep the whole frame.
+    Off,
+}
+
+/// A request to compute a barcode.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderRequest {
+    /// The video file.
+    pub input: PathBuf,
+    /// How much of it to decode.
+    pub mode: RenderMode,
+    /// Number of stripes.
+    pub stripes: u32,
+    /// How each stripe's colour is chosen.
+    pub method: ColourMethod,
+    /// Clusters for the dominant colour.
+    pub k: u8,
+    /// How much the dominant colour favours saturated colours.
+    pub vibrance: f64,
+    /// What to do about black bars.
+    pub crop: CropChoice,
+}
+
+impl RenderRequest {
+    /// The core options for this request.
+    ///
+    /// # Errors
+    ///
+    /// A message for a stripe count outside 1 to
+    /// [`barcode::MAX_STRIPES`], or invalid dominant-colour settings.
+    pub fn options(&self) -> Result<Options, String> {
+        if !(1..=barcode::MAX_STRIPES).contains(&self.stripes) {
+            return Err(format!(
+                "the number of stripes must be 1 to {}, not {}",
+                barcode::MAX_STRIPES,
+                self.stripes
+            ));
+        }
+        let dominant = dominant::Settings {
+            k: usize::from(self.k),
+            vibrance: self.vibrance,
+        };
+        let method = match self.method {
+            ColourMethod::Average => Method::Average,
+            ColourMethod::Dominant => {
+                dominant.validate()?;
+                Method::Dominant
+            }
+        };
+        Ok(Options {
+            stripes: self.stripes,
+            crop: match self.crop {
+                CropChoice::Auto => CropMode::Auto,
+                CropChoice::Off => CropMode::Off,
+            },
+            method,
+            dominant,
+            mode: self.mode.into(),
+        })
+    }
+}
+
+/// A finished barcode, as the window shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderResult {
+    /// One `#rrggbb` colour per stripe.
+    pub colours: Vec<String>,
+    /// The crop applied, as `W:H:X:Y`, if any.
+    pub crop: Option<String>,
+    /// Length of the video in milliseconds.
+    pub duration_ms: u64,
+    /// How much of the video was decoded.
+    pub mode: RenderMode,
+}
+
+impl RenderResult {
+    /// The result for `barcode`, computed in `mode`.
+    pub fn new(barcode: &Barcode, mode: RenderMode) -> Self {
+        Self {
+            colours: barcode.colours.iter().map(ToString::to_string).collect(),
+            crop: barcode.crop.map(|crop| crop.to_string()),
+            duration_ms: barcode.duration_ms,
+            mode,
+        }
+    }
+}
+
+/// Why a render did not finish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "message", rename_all = "lowercase")]
+pub enum RenderError {
+    /// A newer render or a cancel replaced it.
+    Cancelled,
+    /// It failed; the message says why.
+    Failed(String),
+}
+
+/// How far decoding has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProgressEvent {
+    /// Frames decoded so far.
+    pub frames_done: u64,
+    /// Frames expected in total.
+    pub frames_expected: u64,
+}
+
+impl From<Progress> for ProgressEvent {
+    fn from(progress: Progress) -> Self {
+        Self {
+            frames_done: progress.frames_done,
+            frames_expected: progress.frames_expected,
+        }
+    }
+}
+
+/// How the stripes are arranged when saving.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LayoutChoice {
+    /// Side by side.
+    Strip,
+    /// Slices of a circle.
+    Wheel,
+}
+
+/// A request to save the latest barcode.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveRequest {
+    /// The file to write; its extension picks the format.
+    pub path: PathBuf,
+    /// How the stripes are arranged.
+    pub layout: LayoutChoice,
+    /// The wheel's hole, as a percentage of its diameter.
+    pub hole: u8,
+    /// Image size: `hd`, `4k`, `a3`, `a2` or `WIDTHxHEIGHT`.
+    pub size: String,
+}
+
+impl SaveRequest {
+    /// The layout and size to draw.
+    ///
+    /// # Errors
+    ///
+    /// A message for a hole above [`MAX_HOLE`] or an unknown size.
+    pub fn style(&self) -> Result<(Layout, Size), String> {
+        if self.hole > MAX_HOLE {
+            return Err(format!(
+                "the hole must be 0 to {MAX_HOLE}%, not {}%",
+                self.hole
+            ));
+        }
+        let layout = match self.layout {
+            LayoutChoice::Strip => Layout::Strip,
+            LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
+        };
+        Ok((layout, self.size.parse()?))
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::default_numeric_fallback,
+    reason = "test values; every number is a stripe count, k or vibrance"
+)]
+mod tests {
+    use super::*;
+    use frameprint_core::colour::Srgb8;
+    use frameprint_core::video::Crop;
+    use serde_json::json;
+
+    fn request(value: serde_json::Value) -> RenderRequest {
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn average() -> serde_json::Value {
+        json!({
+            "input": "C:/films/film.mkv",
+            "mode": "quick",
+            "stripes": 1920,
+            "method": "average",
+            "k": 5,
+            "vibrance": 1.0,
+            "crop": "auto"
+        })
+    }
+
+    #[test]
+    fn render_requests_become_core_options() {
+        let options = request(average()).options().unwrap();
+        assert_eq!(
+            options,
+            Options {
+                mode: Mode::Quick,
+                ..Options::new(1920)
+            }
+        );
+        let mut dominant = average();
+        dominant["mode"] = json!("full");
+        dominant["method"] = json!("dominant");
+        dominant["k"] = json!(8);
+        dominant["vibrance"] = json!(0.0);
+        dominant["crop"] = json!("off");
+        let options = request(dominant).options().unwrap();
+        assert_eq!(options.mode, Mode::Full);
+        assert_eq!(options.method, Method::Dominant);
+        assert_eq!(options.crop, CropMode::Off);
+        assert_eq!(
+            options.dominant,
+            dominant::Settings {
+                k: 8,
+                vibrance: 0.0
+            }
+        );
+    }
+
+    #[test]
+    fn bad_render_requests_are_explained() {
+        for stripes in [0, barcode::MAX_STRIPES + 1] {
+            let mut value = average();
+            value["stripes"] = json!(stripes);
+            let err = request(value).options().unwrap_err();
+            assert!(
+                err.contains("number of stripes must be 1 to 100000"),
+                "{err}"
+            );
+        }
+        let mut value = average();
+        value["method"] = json!("dominant");
+        value["k"] = json!(2);
+        assert!(request(value.clone()).options().unwrap_err().contains('k'));
+        // Dominant settings are ignored for the average.
+        value["method"] = json!("average");
+        assert!(request(value).options().is_ok());
+        let mut unknown = average();
+        unknown["method"] = json!("median");
+        assert!(serde_json::from_value::<RenderRequest>(unknown).is_err());
+    }
+
+    #[test]
+    fn results_and_errors_serialise_for_the_window() {
+        let barcode = Barcode {
+            colours: vec![Srgb8::new(255, 0, 0), Srgb8::new(0, 0, 255)],
+            crop: Some(Crop {
+                width: 1920,
+                height: 800,
+                x: 0,
+                y: 140,
+            }),
+            duration_ms: 2000,
+        };
+        let result = RenderResult::new(&barcode, RenderMode::Full);
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({
+                "colours": ["#ff0000", "#0000ff"],
+                "crop": "1920:800:0:140",
+                "durationMs": 2000,
+                "mode": "full"
+            })
+        );
+        assert_eq!(
+            serde_json::to_value(RenderError::Cancelled).unwrap(),
+            json!({"kind": "cancelled"})
+        );
+        assert_eq!(
+            serde_json::to_value(RenderError::Failed("no ffmpeg".into())).unwrap(),
+            json!({"kind": "failed", "message": "no ffmpeg"})
+        );
+        let progress = ProgressEvent::from(Progress {
+            frames_done: 3,
+            frames_expected: 10,
+        });
+        assert_eq!(
+            serde_json::to_value(progress).unwrap(),
+            json!({"framesDone": 3, "framesExpected": 10})
+        );
+    }
+
+    #[test]
+    fn save_requests_give_a_layout_and_size() {
+        let save =
+            |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
+        let wheel = save(json!({"path": "a.png", "layout": "wheel", "hole": 30, "size": "a3"}));
+        assert_eq!(
+            wheel.style().unwrap(),
+            (Layout::Wheel { hole: 30 }, Size::A3)
+        );
+        let strip =
+            save(json!({"path": "a.svg", "layout": "strip", "hole": 30, "size": "800x200"}));
+        assert_eq!(
+            strip.style().unwrap(),
+            (
+                Layout::Strip,
+                Size {
+                    width: 800,
+                    height: 200,
+                    dpi: None
+                }
+            )
+        );
+        let holey = save(json!({"path": "a.png", "layout": "wheel", "hole": 91, "size": "hd"}));
+        assert!(holey.style().unwrap_err().contains("hole must be 0 to 90%"));
+        let huge = save(json!({"path": "a.png", "layout": "strip", "hole": 0, "size": "giant"}));
+        assert!(huge.style().unwrap_err().contains("expected hd, 4k"));
+    }
+}
