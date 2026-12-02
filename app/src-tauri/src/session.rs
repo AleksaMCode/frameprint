@@ -87,7 +87,10 @@ impl Session {
     /// Computes the barcode for `request` as render `job` (from
     /// [`Session::begin`]). Progress goes to `progress`, throttled. The result
     /// becomes the one [`Session::save`] writes, unless a newer render began
-    /// or a cancel came meanwhile.
+    /// or a cancel came before it finished. A render counts as finished once
+    /// it has been checked and kept under the `latest` lock; a cancel after
+    /// that is too late to stop it, and holding the lock in
+    /// [`Session::cancel`] would only delay the cancel, not change that.
     ///
     /// # Errors
     ///
@@ -121,7 +124,10 @@ impl Session {
             Err(err) => return Err(RenderError::Failed(describe(&err))),
         };
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
-        // A render that finished just as a newer one started is dropped.
+        // A render replaced or cancelled before this point is dropped. The
+        // check and the store happen under the lock, so whoever reads
+        // `latest` next (a save, or a newer render's store) sees them as one
+        // step: a newer render's store always lands after this one.
         if !self.jobs.is_current(job) {
             return Err(RenderError::Cancelled);
         }
@@ -134,7 +140,8 @@ impl Session {
         Ok(result)
     }
 
-    /// Stops the render in progress, if any.
+    /// Stops the render in progress, if any. A render already finished (see
+    /// [`Session::render`]) stays the one that is saved.
     pub fn cancel(&self) {
         self.jobs.cancel();
     }
