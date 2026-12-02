@@ -155,6 +155,37 @@ describe("the main window", () => {
     expect(backend.latest.request.input).toBe("D:\\videos\\other film.mp4");
   });
 
+  it("drops the old video's render as soon as another video is chosen", async () => {
+    await openFilm();
+    const old = backend.latest;
+    await backend.drop("D:/videos/other.mp4");
+    await expect.element(page.getByText("other.mp4")).toBeVisible();
+    // The old render finishes before the new one starts (within 250 ms).
+    old.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request).toMatchObject({ input: "D:/videos/other.mp4", mode: "quick" });
+    // Its barcode never shows under the new name, and its full render is
+    // never asked for.
+    await expect.element(page.getByLabelText("Barcode preview")).not.toBeVisible();
+    await expect.element(page.getByText(/^Quick preview\s+·/)).not.toBeInTheDocument();
+    expect(backend.renders.map((r) => r.request.input)).toEqual([
+      "C:\\films\\film.mkv",
+      "D:/videos/other.mp4",
+    ]);
+  });
+
+  it("drops a render with old settings as soon as a setting changes", async () => {
+    await openFilm();
+    const old = backend.latest;
+    await page.getByRole("combobox", { name: "Black bars" }).selectOptions("off");
+    // The app stops decoding with the old settings straight away.
+    expect(backend.sent("cancel")).toHaveLength(1);
+    old.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request).toMatchObject({ crop: "off", mode: "quick" });
+    await expect.element(page.getByText(/^Quick preview\s+·/)).not.toBeInTheDocument();
+  });
+
   it("renders again when a colour setting changes", async () => {
     await openFilm();
     await expect.element(page.getByLabelText(/Clusters/)).not.toBeInTheDocument();

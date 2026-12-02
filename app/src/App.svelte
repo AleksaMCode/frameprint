@@ -1,7 +1,7 @@
 <script lang="ts">
   import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import About from "./About.svelte";
   import * as api from "./lib/api";
   import { draw, type Layout } from "./lib/draw";
@@ -77,14 +77,20 @@
   const ratio = $derived(layout === "wheel" ? 1 : (RATIOS[size] ?? 16 / 9));
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
 
-  // Re-render when a setting that changes the colours changes (layout, hole
-  // and size only redraw). The short delay means dragging a slider or typing
-  // a number starts one render, not one per step.
+  // Re-render when the video or a setting that changes the colours changes
+  // (layout, hole and size only redraw). The run for the old values stops at
+  // once, so nothing from it shows; only starting the new one waits a moment,
+  // so dragging a slider or typing a number starts one render, not one per
+  // step.
   $effect(() => {
-    if (input === null || !stripesValid) {
+    const request =
+      input !== null && stripesValid ? { input, stripes, method, k, vibrance, crop } : null;
+    untrack(() => {
+      void stop();
+    });
+    if (request === null) {
       return;
     }
-    const request = { input, stripes, method, k, vibrance, crop };
     const timer = setTimeout(() => {
       error = "";
       notice = "";
@@ -167,9 +173,11 @@
     }
   }
 
+  /** Stops the current run, and its work in the app if it was still going. */
   async function stop(): Promise<void> {
-    pipeline.stop();
-    await api.cancel();
+    if (pipeline.stop()) {
+      await api.cancel();
+    }
   }
 
   async function saveAs(extension: "png" | "svg" | "json"): Promise<void> {

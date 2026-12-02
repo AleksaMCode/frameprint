@@ -40,6 +40,7 @@ export class Pipeline {
   readonly #render: RenderFunction;
   readonly #events: PipelineEvents;
   #generation = 0;
+  #running = false;
 
   constructor(render: RenderFunction, events: PipelineEvents) {
     this.#render = render;
@@ -51,6 +52,17 @@ export class Pipeline {
     this.#generation += 1;
     const mine = this.#generation;
     const current = (): boolean => mine === this.#generation;
+    this.#running = true;
+    try {
+      await this.#modes(request, current);
+    } finally {
+      if (current()) {
+        this.#running = false;
+      }
+    }
+  }
+
+  async #modes(request: Omit<RenderRequest, "mode">, current: () => boolean): Promise<void> {
     for (const mode of MODES) {
       this.#events.status({ mode, framesDone: 0, framesExpected: 0, decoding: false });
       try {
@@ -78,9 +90,15 @@ export class Pipeline {
     this.#events.status(null);
   }
 
-  /** Silences the current run (the caller also cancels it in the app). */
-  stop(): void {
+  /**
+   * Silences the current run: nothing more from it is shown. Returns whether
+   * one was still going, in which case the caller also cancels it in the app.
+   */
+  stop(): boolean {
+    const running = this.#running;
+    this.#running = false;
     this.#generation += 1;
     this.#events.status(null);
+    return running;
   }
 }
