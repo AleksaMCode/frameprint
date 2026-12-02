@@ -185,6 +185,15 @@ button.primary {
   pointer-events: none;
 }
 
+/* The radios are invisible, so their focus ring is too: show it on the label
+   instead, for keyboard focus only (not after a click). In the label's text
+   colour so it shows on the selected option too, and inset because the
+   switch clips its edges. */
+.segmented label:has(input:focus-visible) {
+  outline: 2px solid currentColor;
+  outline-offset: -4px;
+}
+
 .save {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

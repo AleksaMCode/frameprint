@@ -3,7 +3,7 @@
 // saving, as a user would do them.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { page } from "vitest/browser";
+import { page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import App from "./App.svelte";
 import { FakeBackend } from "./test/backend";
@@ -318,6 +318,30 @@ describe("the main window", () => {
     // The sidebar scrolls instead.
     const sidebar = page.getByRole("complementary").element();
     expect(sidebar.scrollHeight).toBeGreaterThan(sidebar.clientHeight);
+  });
+
+  it("shows keyboard focus on the layout options, not mouse focus", async () => {
+    await render(App);
+    const label = (name: string): HTMLElement =>
+      page.getByText(name, { exact: true }).element() as HTMLElement;
+    const ringed = (name: string): boolean => getComputedStyle(label(name)).outlineStyle !== "none";
+
+    // Tab from the stripe count lands on the selected option, Strip.
+    await page.getByRole("spinbutton", { name: "Stripes" }).click();
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(page.getByRole("radio", { name: "Strip" }).element());
+    expect(ringed("Strip")).toBe(true);
+    expect(ringed("Wheel")).toBe(false);
+
+    // The arrow keys move to Wheel and choose it, and the ring follows.
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(page.getByLabelText(/Hole/)).toBeVisible();
+    expect(ringed("Wheel")).toBe(true);
+    expect(ringed("Strip")).toBe(false);
+
+    // A mouse click chooses without a ring.
+    await page.getByText("Strip", { exact: true }).click();
+    expect(ringed("Strip")).toBe(false);
   });
 
   it("opens the About panel from the sidebar", async () => {
