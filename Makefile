@@ -21,14 +21,17 @@ test: app-frontend ## Run all tests (Rust and the app's frontend)
 	$(CARGO) test --workspace
 	$(NPM) --prefix $(APP) test
 
-fmt: ## Format all code with rustfmt
+fmt: app-deps ## Format all code with rustfmt and Prettier
 	$(CARGO) fmt --all
+	$(NPM) --prefix $(APP) run format
 
-fmt-check: ## Check formatting without changing files
+fmt-check: app-deps ## Check formatting without changing files
 	$(CARGO) fmt --all --check
+	$(NPM) --prefix $(APP) run format:check
 
-lint: app-frontend ## Run clippy and the frontend type check, warnings are errors
+lint: app-frontend ## Run clippy, ESLint and the frontend type check, warnings are errors
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	$(NPM) --prefix $(APP) run lint
 	$(NPM) --prefix $(APP) run check
 
 coverage-tools: ## Install cargo-llvm-cov locally (needed once for `make coverage`)
