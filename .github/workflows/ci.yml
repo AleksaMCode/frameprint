@@ -70,7 +70,8 @@ jobs:
 
       # The frontend's component tests run in Playwright's headless Chromium.
       # The browser is kept until Playwright's version (in the lock file)
-      # changes; the system libraries it needs on Linux are installed each time.
+      # changes; the system libraries it needs on Linux are installed each
+      # time, with the same make target as on a developer's machine.
       - name: Cache Playwright's Chromium
         uses: actions/cache@v6
         with:
@@ -78,7 +79,11 @@ jobs:
           key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
 
       - name: Install Playwright's Chromium
-        run: npm --prefix app run browsers -- --with-deps
+        run: npm --prefix app run browsers
+
+      - name: Install Chromium's Linux libraries
+        if: runner.os == 'Linux'
+        run: make app-browser-deps
 
       # The app embeds the built frontend, so it is built before any cargo
       # command compiles the workspace.
