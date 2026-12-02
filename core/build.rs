@@ -4,7 +4,7 @@
 //! - the git commit as `FRAMEPRINT_COMMIT`, when building from a git
 //!   checkout, so `--version` and the About panel can name it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
@@ -12,41 +12,78 @@ fn main() {
     let target = std::env::var("TARGET").unwrap_or_default();
     println!("cargo:rustc-env=FRAMEPRINT_TARGET={target}");
 
-    let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default();
-    let git = Path::new(&manifest).join("..").join(".git");
-    watch_head(&git);
-    if let Some(commit) = commit() {
+    let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
+    watch_head(&manifest);
+    if let Some(commit) = commit(&manifest) {
         println!("cargo:rustc-env=FRAMEPRINT_COMMIT={commit}");
     }
 }
 
 /// Builds again when the checked-out commit changes: `HEAD` moves to
-/// another branch, or the branch moves to another commit.
-fn watch_head(git: &Path) {
-    let head = git.join("HEAD");
-    // Watching a file that does not exist would rebuild every time.
-    if !head.is_file() {
+/// another branch or commit, or the branch moves to another commit.
+///
+/// Git says where these files are (`rev-parse --git-path`): in a linked
+/// worktree `.git` is a file, `HEAD` is in the worktree's own git folder and
+/// the branches are in the shared one.
+fn watch_head(dir: &Path) {
+    let Some(head) = git_path(dir, "HEAD") else {
         return;
+    };
+    watch(&head);
+    let Some(branch) = git(dir, &["symbolic-ref", "-q", "HEAD"]) else {
+        // A detached HEAD holds the commit itself.
+        return;
+    };
+    if let Some(file) = git_path(dir, &branch) {
+        if file.is_file() {
+            watch(&file);
+        } else if let Some(folder) = file.parent() {
+            // A branch kept only in packed-refs gets its own file at its next
+            // commit, in this folder.
+            watch(folder);
+        }
     }
-    println!("cargo:rerun-if-changed={}", head.display());
-    let branch = std::fs::read_to_string(&head).unwrap_or_default();
-    if let Some(reference) = branch.trim().strip_prefix("ref: ") {
-        for file in [git.join(reference), git.join("packed-refs")] {
-            if file.is_file() {
-                println!("cargo:rerun-if-changed={}", file.display());
-            }
+    for shared in ["packed-refs", "reftable"] {
+        if let Some(path) = git_path(dir, shared) {
+            watch(&path);
         }
     }
 }
 
+/// Tells Cargo to build again when `path` changes. A path that does not
+/// exist is skipped: Cargo would treat it as changed on every build.
+fn watch(path: &Path) {
+    if path.exists() {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
+}
+
+/// Where git keeps `name` (such as `HEAD` or `refs/heads/main`) for the
+/// checkout `dir` is in.
+fn git_path(dir: &Path, name: &str) -> Option<PathBuf> {
+    // Printed relative to `dir`, or absolute; joining handles both.
+    git(dir, &["rev-parse", "--git-path", name]).map(|path| dir.join(path))
+}
+
 /// The checked-out commit, abbreviated to 12 characters, or `None` outside a
 /// git checkout or without git.
-fn commit() -> Option<String> {
+fn commit(dir: &Path) -> Option<String> {
+    git(dir, &["rev-parse", "--short=12", "HEAD"])
+        .filter(|commit| commit.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// What `git <args>` prints in `dir`, trimmed; `None` when git is missing,
+/// fails or prints nothing.
+fn git(dir: &Path, args: &[&str]) -> Option<String> {
     let output = Command::new("git")
-        .args(["rev-parse", "--short=12", "HEAD"])
+        .arg("-C")
+        .arg(dir)
+        .args(args)
         .output()
         .ok()?;
-    let commit = String::from_utf8(output.stdout).ok()?.trim().to_owned();
-    let is_hash = !commit.is_empty() && commit.bytes().all(|b| b.is_ascii_hexdigit());
-    (output.status.success() && is_hash).then_some(commit)
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8(output.stdout).ok()?.trim().to_owned();
+    (!text.is_empty()).then_some(text)
 }
