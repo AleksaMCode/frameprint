@@ -31,3 +31,12 @@ export function saveName(input: string, extension: string): string {
   const stem = dot > 0 ? name.slice(0, dot) : name;
   return `${stem}.${extension}`;
 }
+
+/** An author written as `Name <email>`, split into its parts. */
+export function splitAuthor(author: string): { name: string; email: string | null } {
+  const match = /^(.*?)\s*<([^<>]+)>$/.exec(author.trim());
+  if (match === null) {
+    return { name: author.trim(), email: null };
+  }
+  return { name: match[1] ?? "", email: match[2] ?? null };
+}

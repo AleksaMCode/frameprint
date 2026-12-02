@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileName, formatDuration, percent, saveName } from "./format";
+import { fileName, formatDuration, percent, saveName, splitAuthor } from "./format";
 
 describe("formatDuration", () => {
   it("shows minutes and seconds, and hours when needed", () => {
@@ -31,5 +31,19 @@ describe("file names", () => {
     expect(saveName("/films/my.film.mp4", "svg")).toBe("my.film.svg");
     expect(saveName("/films/noext", "json")).toBe("noext.json");
     expect(saveName("/films/.hidden", "png")).toBe(".hidden.png");
+  });
+});
+
+describe("splitAuthor", () => {
+  it("separates the name and the e-mail address", () => {
+    expect(splitAuthor("Aleksa Majkić <aleksamcode@gmail.com>")).toEqual({
+      name: "Aleksa Majkić",
+      email: "aleksamcode@gmail.com",
+    });
+  });
+
+  it("keeps a name without an address as it is", () => {
+    expect(splitAuthor("  Aleksa Majkić ")).toEqual({ name: "Aleksa Majkić", email: null });
+    expect(splitAuthor("Broken <address")).toEqual({ name: "Broken <address", email: null });
   });
 });

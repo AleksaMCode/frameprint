@@ -2,6 +2,7 @@
 name = "frameprint-core"
 description = "Turns a video into a movie barcode: frame decoding, colour reduction and layout."
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true

@@ -2,6 +2,7 @@
 name = "frameprint-app"
 description = "Desktop app for frameprint: turns a video into a movie barcode."
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -23,7 +24,9 @@ tauri-build = { version = "2.8.0", features = [] }
 frameprint-core.workspace = true
 serde = { version = "1.0.229", features = ["derive"] }
 tauri = { version = "2.13.0", features = [] }
+tauri-plugin-clipboard-manager = "2.5.0"
 tauri-plugin-dialog = "2.9.0"
+tauri-plugin-opener = "2.7.3"
 
 [dev-dependencies]
 png = "0.18.1"

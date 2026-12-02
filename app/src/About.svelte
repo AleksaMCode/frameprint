@@ -1,0 +1,206 @@
+<script lang="ts">
+  import icon from "../src-tauri/icons/128x128.png";
+  import * as api from "./lib/api";
+  import { splitAuthor } from "./lib/format";
+
+  /** Whether the panel is open; it sets this back to false when closed. */
+  let { open = $bindable(false) }: { open: boolean } = $props();
+
+  let dialog: HTMLDialogElement | null = $state(null);
+  let info: api.AboutInfo | null = $state(null);
+  let error = $state("");
+  let showLicence = $state(false);
+  let copied = $state("");
+
+  $effect(() => {
+    if (dialog === null) {
+      return;
+    }
+    if (open && !dialog.open) {
+      dialog.showModal();
+      void load();
+    } else if (!open && dialog.open) {
+      dialog.close();
+    }
+  });
+
+  /** Fresh details on every opening: FFmpeg may have changed. */
+  async function load(): Promise<void> {
+    showLicence = false;
+    copied = "";
+    error = "";
+    try {
+      info = await api.about();
+    } catch (reason) {
+      error = api.errorMessage(reason);
+    }
+  }
+
+  function close(): void {
+    open = false;
+  }
+
+  function openLink(link: api.Link): void {
+    api.openLink(link).catch((reason: unknown) => {
+      error = api.errorMessage(reason);
+    });
+  }
+
+  async function copyDetails(): Promise<void> {
+    try {
+      await api.copyDetails();
+      copied = "Copied.";
+    } catch (reason) {
+      copied = `Couldn't copy (${api.errorMessage(reason)}); select the text above instead.`;
+    }
+  }
+
+  /** A click on the dimmed area around the panel closes it. */
+  function closeOnBackdrop(event: MouseEvent): void {
+    if (event.target === dialog) {
+      close();
+    }
+  }
+</script>
+
+<!-- Escape closes the dialog by itself (onclose); a click on the backdrop is extra. -->
+<dialog
+  class="about"
+  bind:this={dialog}
+  onclick={closeOnBackdrop}
+  onclose={close}
+  aria-labelledby="about-title"
+>
+  <div class="about-body">
+    <header class="about-header">
+      <img src={icon} alt="" width="64" height="64" />
+      <div>
+        <h2 id="about-title">frameprint</h2>
+        <p class="tagline">A whole film in one image.</p>
+        {#if info}
+          <p class="about-version">
+            Version {info.version}{#if info.commit}<span class="muted">
+                &nbsp;· {info.commit}
+              </span>{/if}
+          </p>
+        {/if}
+      </div>
+    </header>
+
+    {#if info}
+      <dl class="about-facts">
+        <dt>Author</dt>
+        <dd>
+          {#each info.authors as author (author)}
+            {@const { name, email } = splitAuthor(author)}
+            <div>
+              {name}{#if email}<span class="muted">&nbsp;· {email}</span>{/if}
+            </div>
+          {/each}
+        </dd>
+        <dt>Licence</dt>
+        <dd>
+          {info.licence}
+          <button
+            type="button"
+            class="link after-text"
+            onclick={() => (showLicence = !showLicence)}
+          >
+            {showLicence ? "Hide licence" : "View licence"}
+          </button>
+        </dd>
+        <dt>Source code</dt>
+        <dd>
+          <button
+            type="button"
+            class="link"
+            onclick={() => {
+              openLink("repository");
+            }}
+          >
+            {info.repository.replace(/^https:\/\//, "")}
+          </button>
+        </dd>
+        <dt>System</dt>
+        <dd>{info.system}</dd>
+      </dl>
+
+      {#if showLicence}
+        <pre class="about-licence">{info.licenceText}</pre>
+      {/if}
+
+      <section class="about-ffmpeg">
+        <h3>FFmpeg</h3>
+        {#if "Ok" in info.ffmpeg}
+          {@const ffmpeg = info.ffmpeg.Ok}
+          <p>
+            Videos are read with FFmpeg {ffmpeg.version}
+            ({ffmpeg.bundled ? "shipped with frameprint" : "installed on this computer"}). FFmpeg is
+            a separate program by the FFmpeg developers, licensed under the
+            {ffmpeg.licence}; frameprint runs it and does not change it.
+          </p>
+          <p class="muted about-path" title={ffmpeg.path}>{ffmpeg.path}</p>
+          <p class="about-links">
+            <button
+              type="button"
+              class="link"
+              onclick={() => {
+                openLink("ffmpegSource");
+              }}
+            >
+              FFmpeg source code
+            </button>
+            <button
+              type="button"
+              class="link"
+              onclick={() => {
+                openLink("ffmpegLicence");
+              }}
+            >
+              FFmpeg licence
+            </button>
+          </p>
+        {:else}
+          <p class="error">FFmpeg was not found: {info.ffmpeg.Err}</p>
+        {/if}
+      </section>
+
+      <section class="about-report">
+        <h3>Report a problem</h3>
+        <p>
+          Please include these details. They name no videos, and your home folder is written as ~.
+        </p>
+        <pre class="about-details">{info.details}</pre>
+        <p class="about-links">
+          <button
+            type="button"
+            onclick={() => {
+              void copyDetails();
+            }}
+          >
+            Copy details
+          </button>
+          <button
+            type="button"
+            onclick={() => {
+              openLink("issues");
+            }}
+          >
+            Open an issue
+          </button>
+          <span class="muted" role="status">{copied}</span>
+        </p>
+      </section>
+    {:else if !error}
+      <p class="muted">Loading…</p>
+    {/if}
+
+    {#if error}
+      <p class="error">{error}</p>
+    {/if}
+
+    <footer class="about-footer">
+      <button type="button" class="primary" onclick={close}>Close</button>
+    </footer>
+  </div>
+</dialog>

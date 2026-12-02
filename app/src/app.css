@@ -224,14 +224,14 @@ canvas.hidden {
   color: var(--muted);
 }
 
-footer {
+.preview > footer {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-height: 56px;
 }
 
-footer p {
+.preview > footer p {
   margin: 0;
 }
 
@@ -260,4 +260,136 @@ progress {
   padding: 8px 12px;
   border: 1px solid currentColor;
   border-radius: 6px;
+}
+
+/* A button that looks like a link: for opening pages and small actions. */
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+/* Pushed to the bottom of the sidebar when there is room. */
+.sidebar-footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  font-size: 12px;
+}
+
+dialog.about {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
+}
+
+dialog.about::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+
+.about-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px;
+}
+
+.about-header {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.about-header h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.about-version {
+  margin: 4px 0 0;
+}
+
+.about-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+
+.about-facts dt {
+  color: var(--muted);
+}
+
+.about-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A link following text on the same line, like "MIT  View licence". */
+.about-facts button.after-text {
+  margin-left: 8px;
+}
+
+.about h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.about section p {
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+
+.about-path {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.about-licence,
+.about-details {
+  max-height: 180px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.about-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.about-footer button.primary {
+  min-width: 96px;
 }

@@ -61,12 +61,68 @@ fn invalid_unicode() -> OsString {
 }
 
 #[test]
-fn version_flag_prints_the_version() {
-    let output = run(&["--version"]);
+fn short_version_flag_prints_only_the_version() {
+    let output = run(&["-V"]);
     assert!(output.status.success());
     assert_eq!(
         stdout(&output).trim(),
         format!("frameprint-cli {}", env!("CARGO_PKG_VERSION"))
+    );
+}
+
+#[test]
+fn long_version_flag_prints_author_licence_links_and_ffmpeg() {
+    let output = run(&["--version"]);
+    assert!(output.status.success());
+    let text = stdout(&output);
+    let first = text.lines().next().unwrap_or_default();
+    assert!(
+        first.starts_with(&format!("frameprint-cli {}", env!("CARGO_PKG_VERSION"))),
+        "{text}"
+    );
+    for expected in [
+        "Author: Aleksa Majkić <aleksamcode@gmail.com>",
+        "Licence: MIT",
+        "Repository: https://github.com/AleksaMCode/frameprint",
+        "Report a problem: https://github.com/AleksaMCode/frameprint/issues",
+        "System: ",
+        "FFmpeg: ",
+    ] {
+        assert!(
+            text.contains(expected),
+            "{expected:?} missing in
+{text}"
+        );
+    }
+}
+
+#[test]
+fn long_version_says_why_ffmpeg_is_missing() {
+    let dir = TempDir::new().unwrap();
+    let missing = dir.path().join("no-ffmpeg");
+    let output = run_with_env(
+        &["--version"],
+        &[("FRAMEPRINT_FFMPEG", missing.to_str().unwrap())],
+    );
+    assert!(output.status.success());
+    let text = stdout(&output);
+    let last = text.trim_end().lines().last().unwrap_or_default();
+    assert!(last.starts_with("FFmpeg: not found: "), "{text}");
+    assert!(last.contains("no-ffmpeg"), "{text}");
+}
+
+#[test]
+fn long_version_names_the_ffmpeg_and_its_exact_source() {
+    let Some(tools) = tools() else { return };
+    let output = run_with_env(
+        &["--version"],
+        &[("FRAMEPRINT_FFMPEG", tools.ffmpeg.to_str().unwrap())],
+    );
+    let text = stdout(&output);
+    assert!(text.contains("LGPL"), "{text}");
+    assert!(
+        text.contains("FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/"),
+        "{text}"
     );
 }
 

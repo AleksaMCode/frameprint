@@ -89,3 +89,45 @@ export function errorMessage(error: unknown): string {
   }
   return String(error);
 }
+
+/** The FFmpeg in use, as the About panel shows it. */
+export interface FfmpegInfo {
+  version: string;
+  path: string;
+  bundled: boolean;
+  licence: string;
+}
+
+/** Everything the About panel shows. The shapes match src-tauri/src/about.rs. */
+export interface AboutInfo {
+  name: string;
+  version: string;
+  commit: string | null;
+  authors: string[];
+  licence: string;
+  licenceText: string;
+  repository: string;
+  system: string;
+  /** The FFmpeg in use, or why none was found. */
+  ffmpeg: { Ok: FfmpegInfo } | { Err: string };
+  /** All of it as plain text, for bug reports. */
+  details: string;
+}
+
+/** A page the About panel may open; the app knows their addresses. */
+export type Link = "repository" | "issues" | "ffmpegSource" | "ffmpegLicence";
+
+/** What the About panel shows. */
+export function about(): Promise<AboutInfo> {
+  return invoke<AboutInfo>("about");
+}
+
+/** Copies the About panel's details to the clipboard. */
+export function copyDetails(): Promise<void> {
+  return invoke("copy_details");
+}
+
+/** Opens one of the About panel's pages in the default browser. */
+export function openLink(link: Link): Promise<void> {
+  return invoke("open_link", { link });
+}

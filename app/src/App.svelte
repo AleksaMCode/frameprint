@@ -2,6 +2,7 @@
   import { open, save as saveDialog } from "@tauri-apps/plugin-dialog";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import { onMount } from "svelte";
+  import About from "./About.svelte";
   import * as api from "./lib/api";
   import { draw, type Layout } from "./lib/draw";
   import { fileName, formatDuration, percent, saveName } from "./lib/format";
@@ -22,6 +23,8 @@
     "flv",
     "ogv",
   ];
+
+  let aboutOpen = $state(false);
 
   const SIZES = [
     { value: "hd", label: "HD · 1920 × 1080" },
@@ -292,7 +295,21 @@
         </button>
       </div>
     </fieldset>
+
+    <footer class="sidebar-footer">
+      <button
+        type="button"
+        class="link"
+        onclick={() => {
+          aboutOpen = true;
+        }}
+      >
+        About frameprint
+      </button>
+    </footer>
   </aside>
+
+  <About bind:open={aboutOpen} />
 
   <section class="preview">
     {#if ffmpegMissing}

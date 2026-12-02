@@ -10,6 +10,7 @@
 #![warn(missing_docs)]
 #![warn(clippy::print_stdout, clippy::print_stderr)]
 
+pub mod about;
 pub mod barcode;
 pub mod colour;
 pub mod dominant;

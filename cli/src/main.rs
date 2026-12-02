@@ -8,7 +8,8 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result};
 use clap::error::ErrorKind;
-use clap::{CommandFactory, Parser};
+use clap::{CommandFactory, FromArgMatches, Parser};
+use frameprint_core::about;
 use frameprint_core::barcode::{self, CropMode, Method, Mode, Options, Tools};
 use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
@@ -125,10 +126,17 @@ fn side() -> clap::builder::RangedI64ValueParser<u32> {
 /// # Errors
 ///
 /// The clap error to print, including `--help` and `--version` output.
+/// `-V` prints the version alone; `--version` also the author, licence,
+/// links and the FFmpeg in use (looked up only then, as it runs FFmpeg).
 fn parse_args(
     args: impl IntoIterator<Item = impl Into<OsString> + Clone>,
 ) -> Result<Args, clap::Error> {
-    let parsed = Args::try_parse_from(args)?;
+    let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+    let mut command = Args::command();
+    if args.iter().skip(1).any(|arg| arg == "--version") {
+        command = command.long_version(long_version());
+    }
+    let parsed = Args::from_arg_matches(&command.try_get_matches_from(args)?)?;
     for (index, path) in parsed.output.iter().enumerate() {
         if Format::of(path).is_none() {
             return Err(Args::command().error(
@@ -170,6 +178,17 @@ fn parse_args(
         .validate()
         .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
     Ok(parsed)
+}
+
+/// What `--version` prints after the program name: the version and
+/// everything else from [`about::details`], with the FFmpeg found the way a
+/// run without `--ffmpeg` would find it.
+fn long_version() -> String {
+    let found = Search::from_environment(Tool::Ffmpeg, None)
+        .locate(Tool::Ffmpeg)
+        .and_then(|path| about::ffmpeg(&path))
+        .map_err(|err| format!("{:#}", anyhow::Error::from(err)));
+    about::details(found.as_ref().map_err(String::as_str))
 }
 
 impl Args {
@@ -624,7 +643,7 @@ mod tests {
 
     #[test]
     fn help_and_version_are_not_failures() {
-        for flag in ["--help", "--version"] {
+        for flag in ["--help", "-V", "--version"] {
             let err = parse(&[flag]).unwrap_err();
             assert_eq!(err.exit_code(), 0_i32, "{flag}");
         }
