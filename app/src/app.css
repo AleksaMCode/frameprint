@@ -63,6 +63,13 @@ aside {
   border-right: 1px solid var(--line);
 }
 
+/* When the controls are taller than the window the sidebar scrolls; without
+   this, items with overflow: hidden (the file name, the layout switch) would
+   be squashed to fit instead. */
+aside > * {
+  flex-shrink: 0;
+}
+
 h1 {
   margin: 0;
   font-size: 20px;
