@@ -6,7 +6,7 @@ APP := app
 LLVM_COV_VERSION ?= 0.9.2
 AUDIT_VERSION ?= 0.23.0
 
-.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-browsers app-frontend app-dev app-audit app-audit-fix
+.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-browsers app-browser-deps app-frontend app-dev app-audit app-audit-fix
 
 # The desktop app embeds its built frontend, so every target that compiles
 # the whole workspace builds the frontend first.
@@ -57,8 +57,21 @@ $(APP)/node_modules: $(APP)/package-lock.json
 
 app-deps: $(APP)/node_modules ## Install the app's frontend packages (from package-lock.json)
 
+# On Linux, Chromium also needs system libraries, which take sudo to install,
+# so `make test` only checks for them and says how to get them.
 app-browsers: app-deps ## Install the headless Chromium the frontend's component tests run in (skipped when present)
 	$(NPM) --prefix $(APP) run browsers
+	@if [ "$$(uname -s)" = Linux ] && ! $(NPM) --prefix $(APP) exec -- playwright install-deps --dry-run chromium > /dev/null 2>&1; then \
+		echo "warning: Chromium's system libraries seem to be missing, so the frontend's component tests may fail to start it."; \
+		echo "         Run 'make app-browser-deps' once to install them (uses sudo apt-get)."; \
+	fi
+
+app-browser-deps: app-deps ## Install the system libraries Chromium needs on Linux (uses sudo; once, before `make test`)
+	@if [ "$$(uname -s)" = Linux ]; then \
+		$(NPM) --prefix $(APP) exec -- playwright install-deps chromium; \
+	else \
+		echo "Nothing to install: Chromium needs no extra system libraries here."; \
+	fi
 
 app-frontend: app-deps ## Build the app's frontend into app/dist
 	$(NPM) --prefix $(APP) run build
