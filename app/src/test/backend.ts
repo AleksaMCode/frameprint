@@ -172,9 +172,13 @@ export class FakeBackend {
         return "missing" in this.ffmpeg
           ? Promise.reject(this.ffmpeg.missing)
           : Promise.resolve(this.ffmpeg.path);
-      case "begin_render":
+      case "begin_render": {
+        // The number is handed out on arrival, as in the app; only the
+        // answer may wait for the gate.
         this.job += 1;
-        return (this.beginGate ?? Promise.resolve()).then(() => this.job);
+        const job = this.job;
+        return (this.beginGate ?? Promise.resolve()).then(() => job);
+      }
       case "render":
         return new Promise<RenderResult>((resolve, reject) => {
           this.renders.push(
