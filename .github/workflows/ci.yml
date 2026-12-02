@@ -23,6 +23,13 @@ jobs:
       matrix:
         # Pinned runner images (not *-latest) so the OS only changes when we bump it.
         os: [windows-2025, ubuntu-26.04]
+    # Bash on both systems (Git Bash on Windows). Windows otherwise runs steps
+    # in PowerShell, which keeps going after a failing command and reports
+    # only the last one's exit code, so a step like the frontend checks could
+    # pass with failing tests. GitHub runs bash with -e and -o pipefail.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
