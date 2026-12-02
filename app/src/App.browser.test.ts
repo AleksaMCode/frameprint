@@ -186,6 +186,18 @@ describe("the main window", () => {
     await expect.element(page.getByText(/^Quick preview\s+·/)).not.toBeInTheDocument();
   });
 
+  it("offers no Cancel while a replacement waits to start", async () => {
+    // A pending start has no Cancel of its own: if Cancel were shown during
+    // the wait, it would have to stop the pending start too.
+    await openFilm();
+    backend.latest.progress(3, 10);
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+    await page.getByRole("combobox", { name: "Black bars" }).selectOptions("off");
+    await expect.element(page.getByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    await expect.poll(() => backend.renders.length).toBe(2);
+    await expect.element(page.getByRole("button", { name: "Cancel" })).toBeVisible();
+  });
+
   it("renders again when a colour setting changes", async () => {
     await openFilm();
     await expect.element(page.getByLabelText(/Clusters/)).not.toBeInTheDocument();
