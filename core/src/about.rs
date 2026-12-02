@@ -184,9 +184,53 @@ fn shorten_home(path: &Path, home: Option<&Path>) -> String {
     }
 }
 
+/// `text` with the home folder written as `~` wherever a path in it starts
+/// with it. Error messages give paths as typed or quoted (`"C:\\Users\\x"`),
+/// so each way of spelling the folder is looked for, and, as in
+/// [`shorten_home`], only as a whole folder: not `/home/someone2` for
+/// `/home/someone`.
+fn shorten_home_in(text: &str, home: Option<&Path>) -> String {
+    let Some(home) = home else {
+        return text.to_owned();
+    };
+    let shown = home.display().to_string();
+    let quoted = format!("{shown:?}");
+    let spellings = [
+        shown.clone(),
+        // As inside a quoted path: backslashes doubled.
+        quoted
+            .strip_prefix('"')
+            .and_then(|q| q.strip_suffix('"'))
+            .unwrap_or(&quoted)
+            .to_owned(),
+        // With forward slashes, which Windows also accepts.
+        shown.replace('\\', "/"),
+    ];
+    let starts_path = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '(' | '=');
+    let ends_folder = |c: char| c.is_whitespace() || matches!(c, '/' | '\\' | '"' | '\'' | ')');
+    let mut text = text.to_owned();
+    for spelling in spellings.iter().filter(|spelling| !spelling.is_empty()) {
+        let mut out = String::with_capacity(text.len());
+        let mut rest = text.as_str();
+        while let Some(at) = rest.find(spelling.as_str()) {
+            let before = rest.get(..at).and_then(|b| b.chars().next_back());
+            let after_at = at + spelling.len();
+            let after = rest.get(after_at..).and_then(|a| a.chars().next());
+            let whole = before.is_none_or(starts_path) && after.is_none_or(ends_folder);
+            out.push_str(rest.get(..at).unwrap_or_default());
+            out.push_str(if whole { "~" } else { spelling });
+            rest = rest.get(after_at..).unwrap_or_default();
+        }
+        out.push_str(rest);
+        text = out;
+    }
+    text
+}
+
 /// Everything above as plain text, for `--version` and bug reports. The
 /// first line is the version; `ffmpeg` is the FFmpeg in use, or why none
-/// could be found. Paths in the home folder start with `~`.
+/// could be found. Paths in the home folder start with `~`, in the FFmpeg
+/// path and in the reason it could not be used alike.
 pub fn details(ffmpeg: Result<&Ffmpeg, &str>) -> String {
     let mut lines = vec![version_line()];
     lines.extend(authors().map(|author| format!("Author: {author}")));
@@ -205,7 +249,10 @@ pub fn details(ffmpeg: Result<&Ffmpeg, &str>) -> String {
             ));
             lines.push(format!("FFmpeg source: {}", ffmpeg.source_url()));
         }
-        Err(reason) => lines.push(format!("FFmpeg: not found: {reason}")),
+        Err(reason) => lines.push(format!(
+            "FFmpeg: not found: {}",
+            shorten_home_in(reason, std::env::home_dir().as_deref())
+        )),
     }
     lines.join("\n")
 }
@@ -348,6 +395,59 @@ mod tests {
         assert_eq!(
             shorten_home(&similar, Some(&home)),
             similar.display().to_string()
+        );
+    }
+
+    #[test]
+    fn the_home_folder_is_not_spelled_out_in_error_text() {
+        let home = Path::new("home").join("someone");
+        let inside = home.join("tools").join("ffmpeg");
+        let tilde = |path: &Path| {
+            path.strip_prefix(&home)
+                .map(|rest| Path::new("~").join(rest))
+        };
+        let short = tilde(&inside).unwrap();
+        // As the FFmpeg errors write paths: quoted (debug), or as given.
+        let quoted = format!("ffmpeg was set to {inside:?} (from FRAMEPRINT_FFMPEG)");
+        assert_eq!(
+            shorten_home_in(&quoted, Some(&home)),
+            format!("ffmpeg was set to {short:?} (from FRAMEPRINT_FFMPEG)")
+        );
+        let plain = format!("could not run {}: denied", inside.display());
+        assert_eq!(
+            shorten_home_in(&plain, Some(&home)),
+            format!("could not run {}: denied", short.display())
+        );
+        // Forward slashes, the home folder alone, and several paths.
+        let slashed = format!("{}/x and {}", home.display(), home.display()).replace('\\', "/");
+        assert_eq!(shorten_home_in(&slashed, Some(&home)), "~/x and ~");
+        // Not part of another folder's name, at either end.
+        for other in [
+            format!("{}2/ffmpeg", home.display()),
+            format!("x{}/ffmpeg", home.display()),
+        ] {
+            assert_eq!(shorten_home_in(&other, Some(&home)), other);
+        }
+        assert_eq!(shorten_home_in(&quoted, None), quoted);
+        assert_eq!(shorten_home_in(&quoted, Some(Path::new(""))), quoted);
+    }
+
+    #[test]
+    fn details_shorten_home_paths_in_the_reason_ffmpeg_is_missing() {
+        let Some(home) = std::env::home_dir() else {
+            return;
+        };
+        let path = home.join("tools").join("ffmpeg");
+        let reason = format!("ffmpeg was set to {path:?} (from FRAMEPRINT_FFMPEG)");
+        let text = details(Err(&reason));
+        let last = text.lines().last().unwrap_or_default();
+        assert!(
+            last.starts_with("FFmpeg: not found: ffmpeg was set to \"~"),
+            "{last}"
+        );
+        assert!(
+            !last.contains(&format!("{home:?}").replace('"', "")),
+            "{last}"
         );
     }
 

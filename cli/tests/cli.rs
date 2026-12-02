@@ -112,6 +112,36 @@ fn long_version_says_why_ffmpeg_is_missing() {
 }
 
 #[test]
+fn long_version_writes_the_home_folder_as_tilde_when_ffmpeg_is_unusable() {
+    let home = TempDir::new().unwrap();
+    let tools = home.path().join("tools");
+    std::fs::create_dir(&tools).unwrap();
+    // Not a program at all: it exists, but cannot be run as FFmpeg.
+    let not_ffmpeg = tools.join("not-ffmpeg.exe");
+    std::fs::write(&not_ffmpeg, "not a program").unwrap();
+    for ffmpeg in [tools.join("missing-ffmpeg"), not_ffmpeg] {
+        let output = run_with_env(
+            &["--version"],
+            &[
+                ("HOME", home.path().to_str().unwrap()),
+                ("USERPROFILE", home.path().to_str().unwrap()),
+                ("FRAMEPRINT_FFMPEG", ffmpeg.to_str().unwrap()),
+            ],
+        );
+        let text = stdout(&output);
+        let last = text.trim_end().lines().last().unwrap_or_default();
+        let name = ffmpeg.file_name().unwrap().to_str().unwrap();
+        assert!(last.starts_with("FFmpeg: not found: "), "{text}");
+        assert!(last.contains(name), "{text}");
+        assert!(last.contains('~'), "{text}");
+        // Neither as typed nor quoted with doubled backslashes.
+        let home_text = home.path().display().to_string();
+        assert!(!last.contains(&home_text), "{last}");
+        assert!(!last.contains(&home_text.replace('\\', "\\\\")), "{last}");
+    }
+}
+
+#[test]
 fn long_version_names_the_ffmpeg_and_its_exact_source() {
     let Some(tools) = tools() else { return };
     let output = run_with_env(
