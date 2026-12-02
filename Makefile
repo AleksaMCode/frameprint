@@ -8,16 +8,18 @@ AUDIT_VERSION ?= 0.23.0
 
 .PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-browsers app-browser-deps app-frontend app-dev app-audit app-audit-fix
 
-# The desktop app embeds its built frontend, so every target that compiles
-# the whole workspace builds the frontend first.
+# The desktop app embeds its built frontend and needs the FFmpeg sidecars to
+# compile (Tauri checks that every bundled program exists), so every target
+# that compiles the whole workspace builds the frontend and fetches FFmpeg
+# first. Fetching does nothing when the pinned build is already installed.
 
-build: app-frontend ## Build the workspace
+build: app-frontend fetch-ffmpeg ## Build the workspace
 	$(CARGO) build --workspace
 
 run: ## Run frameprint-cli, pass arguments with ARGS="..."
 	$(CARGO) run --package frameprint-cli -- $(ARGS)
 
-test: app-frontend app-browsers ## Run all tests (Rust and the app's frontend)
+test: app-frontend app-browsers fetch-ffmpeg ## Run all tests (Rust and the app's frontend)
 	$(CARGO) test --workspace
 	$(NPM) --prefix $(APP) test
 
@@ -29,7 +31,7 @@ fmt-check: app-deps ## Check formatting without changing files
 	$(CARGO) fmt --all --check
 	$(NPM) --prefix $(APP) run format:check
 
-lint: app-frontend ## Run clippy, ESLint and the frontend type check, warnings are errors
+lint: app-frontend fetch-ffmpeg ## Run clippy, ESLint and the frontend type check, warnings are errors
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 	$(NPM) --prefix $(APP) run lint
 	$(NPM) --prefix $(APP) run check
@@ -38,7 +40,7 @@ coverage-tools: ## Install cargo-llvm-cov locally (needed once for `make coverag
 	rustup component add llvm-tools-preview
 	$(CARGO) install cargo-llvm-cov --version $(LLVM_COV_VERSION) --locked
 
-coverage: app-frontend ## Run the tests with coverage and print the percentages
+coverage: app-frontend fetch-ffmpeg ## Run the tests with coverage and print the percentages
 	$(CARGO) llvm-cov --workspace --locked
 
 audit-tools: ## Install cargo-audit locally (needed once for `make audit`)
@@ -76,7 +78,7 @@ app-browser-deps: app-deps ## Install the system libraries Chromium needs on Lin
 app-frontend: app-deps ## Build the app's frontend into app/dist
 	$(NPM) --prefix $(APP) run build
 
-app-dev: app-deps ## Run the desktop app, reloading on changes
+app-dev: app-deps fetch-ffmpeg ## Run the desktop app, reloading on changes
 	$(NPM) --prefix $(APP) run tauri dev
 
 app-audit: ## Check the app's package-lock.json against the npm advisory database
