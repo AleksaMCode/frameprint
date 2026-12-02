@@ -21,7 +21,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use frameprint_app::protocol::{ColourMethod, CropChoice, LayoutChoice, RenderMode};
-use frameprint_app::{RenderError, RenderRequest, RenderResult, SaveRequest, Session};
+use frameprint_app::{RenderError, RenderRequest, RenderResult, SaveRequest, SaveResult, Session};
 use frameprint_core::barcode::Tools;
 use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
 use tempfile::TempDir;
@@ -186,6 +186,15 @@ fn quick_then_full_render_and_save() {
         "#ff0000", "#ff0000", "#ff0000", "#ff0000", "#0000ff", "#0000ff", "#0000ff", "#0000ff",
     ];
 
+    let png = dir.path().join("barcode.png");
+    let save_png = || {
+        session.save(&SaveRequest {
+            path: png.clone(),
+            layout: LayoutChoice::Strip,
+            hole: 0,
+            size: "8x2".into(),
+        })
+    };
     for mode in [RenderMode::Quick, RenderMode::Full] {
         let mut reports = Vec::new();
         let result = session
@@ -204,18 +213,16 @@ fn quick_then_full_render_and_save() {
         assert_eq!(reports.first().map(|p| p.frames_done), Some(0));
         let last = reports.last().unwrap();
         assert_eq!(last.frames_done, last.frames_expected);
+        // Saving says which render the file was made from.
+        assert_eq!(
+            save_png().unwrap(),
+            SaveResult {
+                format: "png".into(),
+                mode
+            }
+        );
     }
 
-    let png = dir.path().join("barcode.png");
-    let saved = session
-        .save(&SaveRequest {
-            path: png.clone(),
-            layout: LayoutChoice::Strip,
-            hole: 0,
-            size: "8x2".into(),
-        })
-        .unwrap();
-    assert_eq!(saved, "png");
     let mut reader = png::Decoder::new(std::io::Cursor::new(std::fs::read(&png).unwrap()))
         .read_info()
         .unwrap();

@@ -11,6 +11,7 @@ import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type {
   AboutInfo,
+  Mode,
   Progress,
   RenderError,
   RenderRequest,
@@ -24,17 +25,20 @@ export class PendingRender {
   readonly #channel: Channel<Progress>;
   readonly #resolve: (result: RenderResult) => void;
   readonly #reject: (error: RenderError) => void;
+  readonly #finished: (mode: Mode) => void;
 
   constructor(
     request: RenderRequest,
     channel: Channel<Progress>,
     resolve: (result: RenderResult) => void,
     reject: (error: RenderError) => void,
+    finished: (mode: Mode) => void,
   ) {
     this.request = request;
     this.#channel = channel;
     this.#resolve = resolve;
     this.#reject = reject;
+    this.#finished = finished;
   }
 
   /** Sends a progress report, as the Rust side does through the channel. */
@@ -44,6 +48,7 @@ export class PendingRender {
 
   /** Finishes with `colours`, in this render's mode. */
   finish(colours: string[], extra: Partial<RenderResult> = {}): void {
+    this.#finished(this.request.mode);
     this.#resolve({
       colours,
       crop: null,
@@ -100,6 +105,10 @@ export class FakeBackend {
   savePath: string | null = "C:\\films\\film.png";
   /** Why saving fails, if it does. */
   saveError: string | null = null;
+  /** While set, save waits for it before answering. */
+  saveGate: Promise<void> | null = null;
+  /** The mode of the latest finished render: what saving writes. */
+  latestMode: Mode | null = null;
   about: AboutInfo = ABOUT;
   /** Why copying fails, if it does. */
   copyError: string | null = null;
@@ -170,17 +179,22 @@ export class FakeBackend {
               args.onProgress as Channel<Progress>,
               resolve,
               reject,
+              (mode) => {
+                this.latestMode = mode;
+              },
             ),
           );
         });
       case "cancel":
         return null;
       case "save": {
-        if (this.saveError !== null) {
-          return Promise.reject(this.saveError);
-        }
+        const error = this.saveError;
         const path = (args.request as SaveRequest).path;
-        return path.slice(path.lastIndexOf(".") + 1);
+        // What is saved is fixed when the request arrives, as in the app.
+        const saved = { format: path.slice(path.lastIndexOf(".") + 1), mode: this.latestMode };
+        return (this.saveGate ?? Promise.resolve()).then(() =>
+          error === null ? saved : Promise.reject(error),
+        );
       }
       case "plugin:dialog|open":
         return this.openPath;

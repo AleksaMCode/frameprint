@@ -206,9 +206,11 @@
     error = "";
     notice = "Saving…";
     try {
-      await api.save({ path, layout, hole, size });
+      // Described from what was saved, not from `result`: another video or a
+      // newer render may be showing by the time saving finishes.
+      const saved = await api.save({ path, layout, hole, size });
       const preview =
-        result.mode === "quick" ? " (from the quick preview; the full render isn't finished)" : "";
+        saved.mode === "quick" ? " (from the quick preview; the full render isn't finished)" : "";
       notice = `Saved ${fileName(path)}${preview}`;
     } catch (reason) {
       notice = "";

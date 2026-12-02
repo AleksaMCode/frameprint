@@ -374,6 +374,50 @@ describe("the main window", () => {
     await expect.element(page.getByText("Saved barcode.svg", { exact: true })).toBeVisible();
   });
 
+  it("reports a save correctly when another video is chosen while it is saving", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000", "#0000ff"]);
+    let saved = (): void => undefined;
+    backend.saveGate = new Promise((resolve) => {
+      saved = resolve;
+    });
+    await page.getByRole("button", { name: "PNG" }).click();
+    await expect.element(page.getByText("Saving…")).toBeVisible();
+
+    await backend.drop("D:/videos/other.mp4");
+    await expect.element(page.getByText("other.mp4")).toBeVisible();
+    // A large print size takes a while: the new video's render has started.
+    await expect.poll(() => backend.renders.length).toBe(2);
+    saved();
+    await expect
+      .element(
+        page.getByText("Saved film.png (from the quick preview; the full render isn't finished)"),
+      )
+      .toBeVisible();
+    expect(document.querySelector(".preview .error")).toBeNull();
+  });
+
+  it("describes what was saved, even when a newer render shows by then", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    let saved = (): void => undefined;
+    backend.saveGate = new Promise((resolve) => {
+      saved = resolve;
+    });
+    // The quick preview is being saved when the full render finishes.
+    await page.getByRole("button", { name: "PNG" }).click();
+    await expect.poll(() => backend.sent("save").length).toBe(1);
+    backend.latest.finish(["#00ff00"]);
+    await expect.element(page.getByText(/^Full render\s+·/)).toBeVisible();
+    saved();
+    await expect
+      .element(
+        page.getByText("Saved film.png (from the quick preview; the full render isn't finished)"),
+      )
+      .toBeVisible();
+  });
+
   it("says why saving failed, and writes nothing when the dialog is cancelled", async () => {
     await openFilm();
     backend.latest.finish(["#ff0000"]);

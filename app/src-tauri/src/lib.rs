@@ -17,7 +17,9 @@ use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
 pub use about::{AboutInfo, Link};
-pub use protocol::{ProgressEvent, RenderError, RenderRequest, RenderResult, SaveRequest};
+pub use protocol::{
+    ProgressEvent, RenderError, RenderRequest, RenderResult, SaveRequest, SaveResult,
+};
 pub use session::{Session, describe, locate_tools};
 
 /// Starts a render, stopping any older one, and returns its number for
@@ -69,9 +71,12 @@ fn cancel(session: State<'_, Arc<Session>>) {
     session.cancel();
 }
 
-/// Saves the latest barcode; returns the format's extension.
+/// Saves the latest barcode; says what was saved.
 #[tauri::command]
-async fn save(session: State<'_, Arc<Session>>, request: SaveRequest) -> Result<String, String> {
+async fn save(
+    session: State<'_, Arc<Session>>,
+    request: SaveRequest,
+) -> Result<SaveResult, String> {
     let session = Arc::clone(&session);
     // Large print sizes take a moment to draw and compress.
     tauri::async_runtime::spawn_blocking(move || session.save(&request))

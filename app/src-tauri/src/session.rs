@@ -11,7 +11,7 @@ use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::output;
 use frameprint_core::video::Progress;
 
-use crate::protocol::{RenderError, RenderRequest, RenderResult, SaveRequest};
+use crate::protocol::{RenderError, RenderRequest, RenderResult, SaveRequest, SaveResult};
 
 /// Numbers renders so that starting a new one, or cancelling, makes every
 /// older one stop at its next frame.
@@ -139,14 +139,15 @@ impl Session {
         self.jobs.cancel();
     }
 
-    /// Writes the latest finished barcode as `request` asks, and returns the
-    /// format's extension.
+    /// Writes the latest finished barcode as `request` asks, and says what
+    /// was written: the format, and whether the barcode was the quick or the
+    /// full render (the window may show a newer one by the time it hears).
     ///
     /// # Errors
     ///
     /// A message when nothing has been rendered yet, or the request or the
     /// writing fails.
-    pub fn save(&self, request: &SaveRequest) -> Result<String, String> {
+    pub fn save(&self, request: &SaveRequest) -> Result<SaveResult, String> {
         let (layout, size) = request.style()?;
         let rendered = self
             .latest
@@ -162,7 +163,10 @@ impl Session {
             layout,
             size,
         )
-        .map(|format| format.extension().to_owned())
+        .map(|format| SaveResult {
+            format: format.extension().to_owned(),
+            mode: rendered.options.mode.into(),
+        })
         .map_err(|err| describe(&err))
     }
 }
@@ -358,9 +362,19 @@ mod tests {
                 size: "40x30".into(),
             })
         };
-        assert_eq!(save("a.png", LayoutChoice::Wheel).unwrap(), "png");
-        assert_eq!(save("a.svg", LayoutChoice::Strip).unwrap(), "svg");
-        assert_eq!(save("a.json", LayoutChoice::Strip).unwrap(), "json");
+        for (name, layout, format) in [
+            ("a.png", LayoutChoice::Wheel, "png"),
+            ("a.svg", LayoutChoice::Strip, "svg"),
+            ("a.json", LayoutChoice::Strip, "json"),
+        ] {
+            assert_eq!(
+                save(name, layout).unwrap(),
+                SaveResult {
+                    format: format.into(),
+                    mode: RenderMode::Full
+                }
+            );
+        }
         let json = std::fs::read_to_string(dir.path().join("a.json")).unwrap();
         assert!(json.contains("\"input\": \"film.mkv\""), "{json}");
         let err = save("a.gif", LayoutChoice::Strip).unwrap_err();

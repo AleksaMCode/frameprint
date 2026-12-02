@@ -19,6 +19,15 @@ pub enum RenderMode {
     Full,
 }
 
+impl From<Mode> for RenderMode {
+    fn from(mode: Mode) -> Self {
+        match mode {
+            Mode::Quick => Self::Quick,
+            Mode::Full => Self::Full,
+        }
+    }
+}
+
 impl From<RenderMode> for Mode {
     fn from(mode: RenderMode) -> Self {
         match mode {
@@ -186,6 +195,16 @@ pub struct SaveRequest {
     pub size: String,
 }
 
+/// What was saved: told to the window, which may have moved on meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveResult {
+    /// The format's extension: `png`, `svg` or `json`.
+    pub format: String,
+    /// How much of the video the saved barcode was made from.
+    pub mode: RenderMode,
+}
+
 impl SaveRequest {
     /// The layout and size to draw.
     ///
@@ -316,6 +335,17 @@ mod tests {
             serde_json::to_value(RenderError::Failed("no ffmpeg".into())).unwrap(),
             json!({"kind": "failed", "message": "no ffmpeg"})
         );
+        assert_eq!(
+            serde_json::to_value(SaveResult {
+                format: "png".into(),
+                mode: RenderMode::Quick,
+            })
+            .unwrap(),
+            json!({"format": "png", "mode": "quick"})
+        );
+        for mode in [RenderMode::Quick, RenderMode::Full] {
+            assert_eq!(RenderMode::from(Mode::from(mode)), mode);
+        }
         let progress = ProgressEvent::from(Progress {
             frames_done: 3,
             frames_expected: 10,

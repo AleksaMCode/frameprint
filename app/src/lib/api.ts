@@ -67,9 +67,17 @@ export function cancel(): Promise<void> {
   return invoke("cancel");
 }
 
-/** Saves the latest barcode; resolves to the format's extension. */
-export function save(request: SaveRequest): Promise<string> {
-  return invoke<string>("save", { request });
+/** What was saved; the window may show a newer barcode by then. */
+export interface SaveResult {
+  /** The format's extension. */
+  format: "png" | "svg" | "json";
+  /** Whether the saved barcode was the quick or the full render. */
+  mode: Mode;
+}
+
+/** Saves the latest barcode, and says what was saved. */
+export function save(request: SaveRequest): Promise<SaveResult> {
+  return invoke<SaveResult>("save", { request });
 }
 
 /** Where ffmpeg is; rejects with the reason it cannot be found. */
