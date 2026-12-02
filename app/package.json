@@ -18,7 +18,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "2.13.0",
-    "@tauri-apps/plugin-dialog": "2.9.0"
+    "@tauri-apps/plugin-dialog": "2.9.0",
+    "@tauri-apps/plugin-log": "2.10.2"
   },
   "devDependencies": {
     "@eslint-community/eslint-plugin-eslint-comments": "4.8.1",

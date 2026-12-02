@@ -112,6 +112,31 @@ describe("the About panel", () => {
     ]);
   });
 
+  it("says where the log is and shows it in the file manager", async () => {
+    await openPanel();
+    const log = page.getByRole("definition").filter({ hasText: "frameprint.log" });
+    await expect
+      .element(log)
+      .toMatchTextContent(
+        /^~\\AppData\\Local\\io\.github\.aleksamcode\.frameprint\\logs\\frameprint\.log\s+Show$/,
+      );
+    await log.getByRole("button", { name: "Show" }).click();
+    expect(backend.sent("show_log")).toHaveLength(1);
+
+    backend.showLogError = "no file manager";
+    await log.getByRole("button", { name: "Show" }).click();
+    await expect.element(page.getByText("no file manager")).toBeVisible();
+  });
+
+  it("says when the system has no folder for the log", async () => {
+    backend.about = { ...ABOUT, logFile: null };
+    await openPanel();
+    await expect.element(page.getByText("no folder for it on this system")).toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "Show", exact: true }))
+      .not.toBeInTheDocument();
+  });
+
   it("copies the details for a bug report, or says it could not", async () => {
     await openPanel();
     await expect
@@ -205,7 +230,7 @@ describe("the About panel", () => {
       range.selectNodeContents(dd);
       return Math.round(range.getClientRects()[0]?.left ?? -1);
     });
-    expect(starts).toHaveLength(4);
+    expect(starts).toHaveLength(5);
     expect(new Set(starts).size).toBe(1);
   });
 });

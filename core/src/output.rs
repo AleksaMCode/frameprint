@@ -75,6 +75,7 @@ pub fn write(
         Format::Svg => render::save_text(path, &svg::draw(&barcode.colours, layout, size)?)?,
         Format::Json => render::save_text(path, &json::stripes(barcode, options, input))?,
     }
+    log::info!("saved {}", path.display());
     Ok(format)
 }
 

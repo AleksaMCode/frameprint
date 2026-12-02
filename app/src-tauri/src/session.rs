@@ -105,9 +105,11 @@ impl Session {
         progress: &mut dyn FnMut(Progress),
     ) -> Result<RenderResult, RenderError> {
         if !self.jobs.is_current(job) {
+            log::info!("render {job} was replaced before it started");
             return Err(RenderError::Cancelled);
         }
-        let options = request.options().map_err(RenderError::Failed)?;
+        log::debug!("render {job} started");
+        let options = request.options().map_err(|message| failed(job, message))?;
         let mut throttle = Throttle::default();
         let computed = barcode::compute_cancellable(tools, &request.input, &options, &mut |done| {
             if !self.jobs.is_current(job) {
@@ -121,7 +123,7 @@ impl Session {
         let barcode = match computed {
             Ok(barcode) => barcode,
             Err(barcode::Error::Cancelled) => return Err(RenderError::Cancelled),
-            Err(err) => return Err(RenderError::Failed(describe(&err))),
+            Err(err) => return Err(failed(job, describe(&err))),
         };
         let mut latest = self.latest.lock().unwrap_or_else(PoisonError::into_inner);
         // A render replaced or cancelled before this point is dropped. The
@@ -129,8 +131,10 @@ impl Session {
         // `latest` next (a save, or a newer render's store) sees them as one
         // step: a newer render's store always lands after this one.
         if !self.jobs.is_current(job) {
+            log::info!("render {job} was replaced as it finished, so it is not kept");
             return Err(RenderError::Cancelled);
         }
+        log::debug!("render {job} is the one kept for saving");
         let result = RenderResult::new(&barcode, request.mode);
         *latest = Some(Rendered {
             barcode,
@@ -155,6 +159,11 @@ impl Session {
     /// A message when nothing has been rendered yet, or the request or the
     /// writing fails.
     pub fn save(&self, request: &SaveRequest) -> Result<SaveResult, String> {
+        self.write(request)
+            .inspect_err(|message| log::error!("saving failed: {message}"))
+    }
+
+    fn write(&self, request: &SaveRequest) -> Result<SaveResult, String> {
         let (layout, size) = request.style()?;
         let rendered = self
             .latest
@@ -195,6 +204,12 @@ pub fn locate_tools() -> Result<Tools, String> {
         ffmpeg: locate(Tool::Ffmpeg)?,
         ffprobe: locate(Tool::Ffprobe)?,
     })
+}
+
+/// Logs that render `job` failed, and returns the error for the window.
+fn failed(job: u64, message: String) -> RenderError {
+    log::error!("render {job} failed: {message}");
+    RenderError::Failed(message)
 }
 
 /// An error and its causes, as one line: `outer: inner: innermost`.

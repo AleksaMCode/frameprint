@@ -13,6 +13,7 @@ use std::fmt;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::time::Instant;
 
 use rayon::prelude::*;
 
@@ -449,6 +450,15 @@ pub fn compute_cancellable(
             .validate()
             .map_err(Error::InvalidSettings)?;
     }
+    let started = Instant::now();
+    log::info!(
+        "reading {} ({} render, {} stripes, {} colours, crop {})",
+        input.display(),
+        options.mode,
+        options.stripes,
+        options.method,
+        options.crop
+    );
     let info = probe(&tools.ffprobe, input)?;
     let duration_ms = info.duration_ms();
     let (frame_rate, expected, keyframes_only) = match options.mode {
@@ -472,6 +482,17 @@ pub fn compute_cancellable(
             });
         }
     };
+    log::debug!(
+        "the video is {}×{} at {} fps and {duration_ms} ms long; decoding {expected} frames at {} fps",
+        info.width,
+        info.height,
+        info.frame_rate.readable(),
+        frame_rate.readable()
+    );
+    match crop {
+        Some(crop) => log::info!("cropping to {crop}"),
+        None => log::info!("not cropping"),
+    }
     let request = FrameRequest {
         input: input.to_path_buf(),
         width: ANALYSIS_WIDTH,
@@ -495,21 +516,30 @@ pub fn compute_cancellable(
             frames_expected: expected,
         })
         .is_break()
-        .then_some(Error::Cancelled)
     };
-    if let Some(cancelled) = report(0) {
-        return Err(cancelled);
+    let cancelled = |done| {
+        log::info!("cancelled after {done} of {expected} frames");
+        Err(Error::Cancelled)
+    };
+    if report(0) {
+        return cancelled(0);
     }
+    let mut decoded = 0;
     // Returning early drops the frames, which stops ffmpeg.
     for (done, frame) in (1_u64..).zip(read_frames(&tools.ffmpeg, &request)?) {
         collector.add_frame(&frame?);
-        if let Some(cancelled) = report(done) {
-            return Err(cancelled);
+        decoded = done;
+        if report(done) {
+            return cancelled(done);
         }
     }
     let colours = collector.finish().ok_or_else(|| Error::NoFrames {
         input: input.to_path_buf(),
     })?;
+    log::info!(
+        "done: {decoded} frames in {:.1} s",
+        started.elapsed().as_secs_f64()
+    );
     Ok(Barcode {
         colours,
         crop,

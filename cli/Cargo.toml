@@ -17,6 +17,7 @@ path = "src/main.rs"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive", "string"] }
 frameprint-core.workspace = true
+log = "0.4.35"
 
 [lints]
 workspace = true

@@ -1,7 +1,10 @@
 //! What the About panel shows, and the links it may open.
 
+use std::path::Path;
+
 use frameprint_core::about::{self, Ffmpeg};
 use frameprint_core::ffmpeg::{Search, Tool};
+use frameprint_core::logging::hide_home;
 use serde::{Deserialize, Serialize};
 
 use crate::session::describe;
@@ -28,6 +31,9 @@ pub struct AboutInfo {
     pub system: String,
     /// The FFmpeg in use, or why none was found.
     pub ffmpeg: Result<FfmpegInfo, String>,
+    /// The log file, with the home folder as `~`, if there is a folder for
+    /// it.
+    pub log_file: Option<String>,
     /// All of the above as plain text, for bug reports.
     pub details: String,
 }
@@ -59,8 +65,14 @@ impl From<&Ffmpeg> for FfmpegInfo {
 
 impl AboutInfo {
     /// The About panel's contents, with `ffmpeg` the FFmpeg in use or why
-    /// none was found.
-    pub fn new(ffmpeg: Result<&Ffmpeg, &str>) -> Self {
+    /// none was found, and the log file.
+    pub fn new(ffmpeg: Result<&Ffmpeg, &str>, log_file: Option<&Path>) -> Self {
+        let log_file = log_file.map(|file| hide_home(&file.display().to_string()));
+        let mut details = format!("{} {}", about::NAME, about::details(ffmpeg));
+        if let Some(file) = &log_file {
+            details.push_str("\nLog: ");
+            details.push_str(file);
+        }
         Self {
             name: about::NAME.to_owned(),
             version: about::VERSION.to_owned(),
@@ -71,7 +83,8 @@ impl AboutInfo {
             repository: about::REPOSITORY.to_owned(),
             system: about::system(),
             ffmpeg: ffmpeg.map(FfmpegInfo::from).map_err(str::to_owned),
-            details: format!("{} {}", about::NAME, about::details(ffmpeg)),
+            log_file,
+            details,
         }
     }
 }
@@ -140,7 +153,11 @@ mod tests {
     #[test]
     fn the_panel_gets_everything_as_camel_case_json() {
         let ffmpeg = ffmpeg();
-        let value = serde_json::to_value(AboutInfo::new(Ok(&ffmpeg))).unwrap();
+        let value = serde_json::to_value(AboutInfo::new(
+            Ok(&ffmpeg),
+            Some(Path::new("logs/frameprint.log")),
+        ))
+        .unwrap();
         assert_eq!(value["name"], "frameprint");
         assert_eq!(value["version"], env!("CARGO_PKG_VERSION"));
         assert_eq!(
@@ -172,15 +189,30 @@ mod tests {
         assert!(
             details.contains("FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/b19b76de55")
         );
+        assert_eq!(value["logFile"], "logs/frameprint.log");
+        assert!(details.ends_with("\nLog: logs/frameprint.log"), "{details}");
 
-        let missing = serde_json::to_value(AboutInfo::new(Err("not found"))).unwrap();
+        let missing = serde_json::to_value(AboutInfo::new(Err("not found"), None)).unwrap();
         assert_eq!(missing["ffmpeg"], json!({"Err": "not found"}));
+        assert_eq!(missing["logFile"], json!(null));
         assert!(
             missing["details"]
                 .as_str()
                 .unwrap()
                 .ends_with("FFmpeg: not found: not found")
         );
+    }
+
+    #[test]
+    fn the_log_file_is_shown_with_the_home_folder_as_tilde() {
+        let Some(home) = std::env::home_dir() else {
+            return;
+        };
+        let file = home.join("logs").join("frameprint.log");
+        let info = AboutInfo::new(Err("not found"), Some(&file));
+        let shown = Path::new("~").join("logs").join("frameprint.log");
+        assert_eq!(info.log_file, Some(shown.display().to_string()));
+        assert!(info.details.ends_with(&format!("Log: {}", shown.display())));
     }
 
     #[test]

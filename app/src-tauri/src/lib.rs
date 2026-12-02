@@ -6,13 +6,15 @@
 //! commands here only move data between it and the window.
 
 pub mod about;
+pub mod logging;
 pub mod protocol;
 pub mod session;
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -51,7 +53,10 @@ async fn render(
     let session = Arc::clone(&session);
     // Decoding takes seconds to minutes, so it runs off the async runtime.
     tauri::async_runtime::spawn_blocking(move || {
-        let tools = locate_tools().map_err(RenderError::Failed)?;
+        let tools = locate_tools().map_err(|message| {
+            log::error!("render {job} cannot start: {message}");
+            RenderError::Failed(message)
+        })?;
         session.render(job, &tools, &request, &mut |progress| {
             // A closed window stops listening; the render ends anyway.
             let _ = on_progress.send(progress.into());
@@ -92,11 +97,17 @@ fn ffmpeg_path() -> Result<String, String> {
 
 /// What the About panel shows.
 #[tauri::command]
-async fn about() -> Result<AboutInfo, String> {
-    // Finding FFmpeg runs it, so it stays off the async runtime.
-    tauri::async_runtime::spawn_blocking(|| {
+async fn about(app: AppHandle) -> Result<AboutInfo, String> {
+    about_info(&app).await
+}
+
+/// What the About panel shows. Finding FFmpeg runs it, so it is done off
+/// the async runtime.
+async fn about_info(app: &AppHandle) -> Result<AboutInfo, String> {
+    let log_file = log_file(app);
+    tauri::async_runtime::spawn_blocking(move || {
         let ffmpeg = about::find_ffmpeg();
-        AboutInfo::new(ffmpeg.as_ref().map_err(String::as_str))
+        AboutInfo::new(ffmpeg.as_ref().map_err(String::as_str), log_file.as_deref())
     })
     .await
     .map_err(|err| describe(&err))
@@ -106,12 +117,7 @@ async fn about() -> Result<AboutInfo, String> {
 /// than in the window, whose clipboard access depends on the web view.
 #[tauri::command]
 async fn copy_details(app: AppHandle) -> Result<(), String> {
-    let info = tauri::async_runtime::spawn_blocking(|| {
-        let ffmpeg = about::find_ffmpeg();
-        AboutInfo::new(ffmpeg.as_ref().map_err(String::as_str))
-    })
-    .await
-    .map_err(|err| describe(&err))?;
+    let info = about_info(&app).await?;
     app.clipboard()
         .write_text(info.details)
         .map_err(|err| describe(&err))
@@ -128,6 +134,23 @@ async fn open_link(app: AppHandle, link: Link) -> Result<(), String> {
         .map_err(|err| describe(&err))
 }
 
+/// The current log file, if the system has a folder for app logs.
+fn log_file(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_log_dir().ok().map(|dir| logging::file(&dir))
+}
+
+/// Shows the log file in the file manager, or its folder while the file
+/// does not exist yet.
+#[tauri::command]
+async fn show_log(app: AppHandle) -> Result<(), String> {
+    let file = log_file(&app).ok_or_else(|| "there is no folder for the log file".to_owned())?;
+    // Starting the file manager may wait on it, so it stays off the async runtime.
+    tauri::async_runtime::spawn_blocking(move || logging::show(&file))
+        .await
+        .map_err(|err| describe(&err))?
+        .inspect_err(|message| log::warn!("could not show the log: {message}"))
+}
+
 /// Opens the window and runs until it is closed.
 ///
 /// # Errors
@@ -138,11 +161,23 @@ async fn open_link(app: AppHandle, link: Link) -> Result<(), String> {
     reason = "tauri::generate_context! builds lookup tables with HashMap; nothing depends on their order"
 )]
 pub fn run() -> tauri::Result<()> {
+    logging::log_panics();
     tauri::Builder::default()
+        // First, so the other plugins' start is logged too.
+        .plugin(logging::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Arc::new(Session::default()))
+        .setup(|app| {
+            logging::log_start(log_file(app.handle()).as_deref());
+            // Finding FFmpeg runs it; the window need not wait for that.
+            std::thread::spawn(|| {
+                let ffmpeg = about::find_ffmpeg();
+                logging::log_ffmpeg(ffmpeg.as_ref().map_err(String::as_str));
+            });
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             begin_render,
             render,
@@ -151,7 +186,8 @@ pub fn run() -> tauri::Result<()> {
             ffmpeg_path,
             about,
             copy_details,
-            open_link
+            open_link,
+            show_log
         ])
         .run(tauri::generate_context!())
 }

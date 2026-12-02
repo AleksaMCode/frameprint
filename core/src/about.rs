@@ -189,7 +189,7 @@ fn shorten_home(path: &Path, home: Option<&Path>) -> String {
 /// so each way of spelling the folder is looked for, and, as in
 /// [`shorten_home`], only as a whole folder: not `/home/someone2` for
 /// `/home/someone`.
-fn shorten_home_in(text: &str, home: Option<&Path>) -> String {
+pub(crate) fn shorten_home_in(text: &str, home: Option<&Path>) -> String {
     let Some(home) = home else {
         return text.to_owned();
     };

@@ -128,6 +128,8 @@ export interface AboutInfo {
   system: string;
   /** The FFmpeg in use, or why none was found. */
   ffmpeg: { Ok: FfmpegInfo } | { Err: string };
+  /** The log file, with the home folder as ~; null when there is no folder for it. */
+  logFile: string | null;
   /** All of it as plain text, for bug reports. */
   details: string;
 }
@@ -148,4 +150,9 @@ export function copyDetails(): Promise<void> {
 /** Opens one of the About panel's pages in the default browser. */
 export function openLink(link: Link): Promise<void> {
   return invoke("open_link", { link });
+}
+
+/** Shows the log file in the file manager. */
+export function showLog(): Promise<void> {
+  return invoke("show_log");
 }

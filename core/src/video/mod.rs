@@ -111,6 +111,24 @@ fn input_arg(input: &Path) -> Result<OsString, Error> {
     Ok(arg)
 }
 
+/// `program` and `args` as one line, for the log: each part that is empty
+/// or holds a space or a quote is quoted, so the line can be told apart
+/// into its parts again.
+fn command_line(program: &Path, args: &[OsString]) -> String {
+    std::iter::once(program.as_os_str())
+        .chain(args.iter().map(OsString::as_os_str))
+        .map(|part| {
+            let part = part.to_string_lossy();
+            if part.is_empty() || part.contains(|c: char| c.is_whitespace() || c == '"') {
+                format!("{part:?}")
+            } else {
+                part.into_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The last part of a tool's stderr, trimmed, for error messages.
 fn tail(stderr: &[u8]) -> String {
     const LIMIT: usize = 2000;
@@ -140,6 +158,19 @@ mod tests {
     fn input_arg_rejects_an_empty_path() {
         let err = input_arg(Path::new("")).unwrap_err();
         assert!(matches!(err, Error::InputPath { .. }), "{err:?}");
+    }
+
+    #[test]
+    fn command_lines_quote_only_what_needs_it() {
+        let args: Vec<OsString> = ["-i", "file:C:\\My films\\a.mkv", "", "say \"hi\"", "-"]
+            .into_iter()
+            .map(OsString::from)
+            .collect();
+        assert_eq!(
+            command_line(Path::new("ffmpeg"), &args),
+            r#"ffmpeg -i "file:C:\\My films\\a.mkv" "" "say \"hi\"" -"#
+        );
+        assert_eq!(command_line(Path::new("ffprobe"), &[]), "ffprobe");
     }
 
     #[test]

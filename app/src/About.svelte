@@ -60,6 +60,12 @@
     });
   }
 
+  function showLog(): void {
+    api.showLog().catch((reason: unknown) => {
+      error = api.errorMessage(reason);
+    });
+  }
+
   async function copyDetails(): Promise<void> {
     try {
       await api.copyDetails();
@@ -137,6 +143,23 @@
         </dd>
         <dt>System</dt>
         <dd>{info.system}</dd>
+        <dt>Log</dt>
+        <dd>
+          {#if info.logFile}
+            {info.logFile}
+            <button
+              type="button"
+              class="link after-text"
+              onclick={() => {
+                showLog();
+              }}
+            >
+              Show
+            </button>
+          {:else}
+            <span class="muted">no folder for it on this system</span>
+          {/if}
+        </dd>
       </dl>
 
       {#if showLicence}

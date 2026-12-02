@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread::JoinHandle;
 
-use super::{Error, Rational, input_arg, tail};
+use super::{Error, Rational, command_line, input_arg, tail};
 use crate::colour::Srgb8;
 use crate::ffmpeg::Tool;
 
@@ -402,6 +402,7 @@ pub struct FfmpegFrames {
 /// [`Error::Run`] if `ffmpeg` cannot be started.
 pub fn read_frames(ffmpeg: &Path, request: &FrameRequest) -> Result<FfmpegFrames, Error> {
     let args = request.args()?;
+    log::debug!("running {}", command_line(ffmpeg, &args));
     let run_error = |source| Error::Run {
         path: ffmpeg.to_path_buf(),
         source,

@@ -348,7 +348,7 @@ dialog.about::backdrop {
 }
 
 /* A link following text on the same line, like "MIT  View licence". */
-.about-facts button.after-text {
+button.after-text {
   margin-left: 8px;
 }
 

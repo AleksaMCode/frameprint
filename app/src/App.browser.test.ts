@@ -345,6 +345,19 @@ describe("the main window", () => {
     await expect.element(page.getByRole("progressbar")).not.toBeInTheDocument();
   });
 
+  it("offers the log next to a failure, and says when it cannot be shown", async () => {
+    await openFilm();
+    backend.latest.fail("ffprobe failed");
+    await page.getByRole("button", { name: "Show log" }).click();
+    expect(backend.sent("show_log")).toHaveLength(1);
+
+    backend.showLogError = "no file manager";
+    await page.getByRole("button", { name: "Show log" }).click();
+    await expect
+      .element(page.getByText("ffprobe failed (the log could not be shown: no file manager)"))
+      .toBeVisible();
+  });
+
   it("saves with the chosen layout, hole and size", async () => {
     await openFilm();
     backend.latest.finish(["#ff0000", "#0000ff"]);

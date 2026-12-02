@@ -1,0 +1,223 @@
+//! What the library logs while it renders and saves, caught by a logger
+//! that keeps each line. Tests run side by side in one process, so each one
+//! reads only the lines logged on its own thread.
+//!
+//! Skipped when the FFmpeg sidecars are missing, unless
+//! `FRAMEPRINT_REQUIRE_FFMPEG=1` (as in CI).
+
+#![expect(
+    clippy::unwrap_used,
+    reason = "test setup helpers: a failed setup must fail the test"
+)]
+
+use std::ffi::OsString;
+use std::ops::ControlFlow;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Mutex;
+use std::thread::ThreadId;
+
+use frameprint_core::barcode::{self, CropMode, Mode, Options, Tools};
+use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
+use frameprint_core::logging;
+use frameprint_core::output;
+use frameprint_core::render::{Layout, Size};
+use log::{Level, LevelFilter, Log, Metadata, Record};
+use tempfile::TempDir;
+
+/// Every line logged, with the thread it came from.
+struct Keeper {
+    lines: Mutex<Vec<(ThreadId, Level, String, String)>>,
+}
+
+impl Log for Keeper {
+    fn enabled(&self, _: &Metadata<'_>) -> bool {
+        true
+    }
+
+    fn log(&self, record: &Record<'_>) {
+        self.lines.lock().unwrap().push((
+            std::thread::current().id(),
+            record.level(),
+            record.target().to_owned(),
+            record.args().to_string(),
+        ));
+    }
+
+    fn flush(&self) {}
+}
+
+static KEEPER: Keeper = Keeper {
+    lines: Mutex::new(Vec::new()),
+};
+
+/// Starts keeping lines; the first test to call it installs the logger.
+fn keep_lines() {
+    let _ = log::set_logger(&KEEPER);
+    log::set_max_level(LevelFilter::Trace);
+}
+
+/// The lines this thread logged, as `level message`.
+fn my_lines() -> Vec<String> {
+    let me = std::thread::current().id();
+    KEEPER
+        .lines
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(thread, ..)| *thread == me)
+        .inspect(|(_, _, target, _)| assert!(target.starts_with(logging::TARGET), "{target}"))
+        .map(|(_, level, _, message)| format!("{level} {message}"))
+        .collect()
+}
+
+fn tools() -> Option<(Tools, TempDir)> {
+    let binaries = Path::new(env!("CARGO_MANIFEST_DIR")).join("../app/src-tauri/binaries");
+    let ffmpeg = binaries.join(Tool::Ffmpeg.sidecar_file_name(TARGET_TRIPLE));
+    let ffprobe = binaries.join(Tool::Ffprobe.sidecar_file_name(TARGET_TRIPLE));
+    if ffmpeg.is_file() && ffprobe.is_file() {
+        return Some((Tools { ffmpeg, ffprobe }, TempDir::new().unwrap()));
+    }
+    assert!(
+        std::env::var_os("FRAMEPRINT_REQUIRE_FFMPEG").is_none_or(|v| v != "1"),
+        "FFmpeg sidecars are missing; run `cargo xtask fetch-ffmpeg`"
+    );
+    eprintln!("skipped: FFmpeg sidecars are not installed");
+    None
+}
+
+/// One second of red, 24 frames, lossless.
+fn red_clip(tools: &Tools, dir: &Path) -> PathBuf {
+    let path = dir.join("red clip.mkv");
+    let mut output = OsString::from("file:");
+    output.push(&path);
+    let made = Command::new(&tools.ffmpeg)
+        .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+        .args(["color=red:s=64x36:r=24:d=1,format=gbrp", "-c:v", "ffv1"])
+        .arg(output)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    path
+}
+
+#[test]
+fn a_render_and_a_save_are_logged() {
+    let Some((tools, dir)) = tools() else { return };
+    let clip = red_clip(&tools, dir.path());
+    keep_lines();
+
+    let mut options = Options::new(4);
+    options.crop = CropMode::Off;
+    let barcode = barcode::compute(&tools, &clip, &options, &mut |_| {}).unwrap();
+    let saved = dir.path().join("barcode.png");
+    let size = Size {
+        width: 8,
+        height: 2,
+        dpi: None,
+    };
+    output::write(&saved, &barcode, &options, &clip, Layout::Strip, size).unwrap();
+
+    let lines = my_lines();
+    let expected_start = format!(
+        "INFO reading {} (full render, 4 stripes, average colours, crop off)",
+        clip.display()
+    );
+    assert_eq!(lines.first(), Some(&expected_start), "{lines:#?}");
+    // The commands are given whole, with the path that has a space quoted.
+    let ran = |tool: Tool| {
+        lines.iter().any(|line| {
+            line.starts_with(&format!(
+                "DEBUG running {}",
+                tools_path(&tools, tool).display()
+            )) && line.contains(&format!("{:?}", format!("file:{}", clip.display())))
+        })
+    };
+    assert!(ran(Tool::Ffprobe), "{lines:#?}");
+    assert!(ran(Tool::Ffmpeg), "{lines:#?}");
+    assert!(
+        lines.contains(
+            &"DEBUG the video is 64×36 at 24 fps and 1000 ms long; decoding 24 frames at 24 fps"
+                .to_owned()
+        ),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.contains(&"INFO not cropping".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("INFO done: 24 frames in ")),
+        "{lines:#?}"
+    );
+    assert_eq!(
+        lines.last(),
+        Some(&format!("INFO saved {}", saved.display())),
+        "{lines:#?}"
+    );
+}
+
+fn tools_path(tools: &Tools, tool: Tool) -> &Path {
+    match tool {
+        Tool::Ffmpeg => &tools.ffmpeg,
+        Tool::Ffprobe => &tools.ffprobe,
+    }
+}
+
+#[test]
+fn a_cancelled_render_says_how_far_it_got() {
+    let Some((tools, dir)) = tools() else { return };
+    let clip = red_clip(&tools, dir.path());
+    keep_lines();
+
+    let mut options = Options::new(4);
+    options.mode = Mode::Quick;
+    let stop_at = |frames: u64| {
+        move |progress: frameprint_core::video::Progress| {
+            if progress.frames_done == frames {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        }
+    };
+    for frames in [0, 2] {
+        let result = barcode::compute_cancellable(&tools, &clip, &options, &mut stop_at(frames));
+        assert!(matches!(result, Err(barcode::Error::Cancelled)));
+    }
+
+    let lines = my_lines();
+    let cancels: Vec<&String> = lines
+        .iter()
+        .filter(|line| line.contains("cancelled"))
+        .collect();
+    assert_eq!(
+        cancels,
+        [
+            "INFO cancelled after 0 of 4 frames",
+            "INFO cancelled after 2 of 4 frames"
+        ],
+        "{lines:#?}"
+    );
+    // Auto crop on a clip without bars.
+    assert!(
+        lines.contains(&"INFO not cropping".to_owned()),
+        "{lines:#?}"
+    );
+    assert!(
+        lines.iter().all(|line| !line.starts_with("INFO done")),
+        "{lines:#?}"
+    );
+}
+
+#[test]
+fn nothing_is_logged_when_no_logger_wants_it() {
+    // The level the program sets is what the library's lines obey.
+    keep_lines();
+    log::set_max_level(LevelFilter::Off);
+    log::info!(target: logging::TARGET, "hidden");
+    log::set_max_level(LevelFilter::Trace);
+    assert_eq!(my_lines(), Vec::<String>::new());
+}

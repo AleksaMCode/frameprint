@@ -13,9 +13,11 @@ use frameprint_core::about;
 use frameprint_core::barcode::{self, CropMode, Method, Mode, Options, Tools};
 use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
+use frameprint_core::logging;
 use frameprint_core::output::{self, Format};
 use frameprint_core::render::{self, Layout, Size};
 use frameprint_core::video::Progress;
+use log::LevelFilter;
 
 /// Turns a video into a movie barcode: every slice of time becomes one
 /// stripe, coloured with the average or the dominant colour of its frames.
@@ -109,6 +111,14 @@ struct Args {
     /// Don't print progress. Errors and the final summary are still printed.
     #[arg(short, long)]
     quiet: bool,
+
+    #[arg(
+        short,
+        long,
+        action = clap::ArgAction::Count,
+        help = "Say what is being done, on stderr: -v for each step, -vv also the FFmpeg commands, -vvv everything [default: $FRAMEPRINT_LOG, or warnings only]"
+    )]
+    verbose: u8,
 }
 
 /// Default side of a wheel's square image.
@@ -245,6 +255,13 @@ fn main() -> ExitCode {
             return ExitCode::from(u8::try_from(err.exit_code()).unwrap_or(2));
         }
     };
+    let level = log_level(
+        args.verbose,
+        std::env::var(logging::LEVEL_VAR).ok().as_deref(),
+    );
+    if log::set_logger(&STDERR_LOGGER).is_ok() {
+        log::set_max_level(level);
+    }
     match run(&args, &mut std::io::stderr()) {
         Ok(summary) => {
             println!("{summary}");
@@ -255,6 +272,49 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// How much is logged: one step more per `-v`, starting from warnings;
+/// without `-v`, the level `FRAMEPRINT_LOG` names, or warnings.
+fn log_level(verbose: u8, environment: Option<&str>) -> LevelFilter {
+    match verbose {
+        0 => logging::level(environment, LevelFilter::Warn),
+        1 => LevelFilter::Info,
+        2 => LevelFilter::Debug,
+        _ => LevelFilter::Trace,
+    }
+}
+
+/// Writes frameprint's log lines to stderr, next to the progress.
+#[derive(Debug)]
+struct StderrLogger;
+
+static STDERR_LOGGER: StderrLogger = StderrLogger;
+
+impl log::Log for StderrLogger {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("frameprint")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            // A closed stderr must not stop the work.
+            let _ = writeln!(std::io::stderr(), "{}", log_line(record));
+        }
+    }
+
+    fn flush(&self) {
+        let _ = std::io::stderr().flush();
+    }
+}
+
+/// One log line: `info: reading ~/film.mkv`, with the home folder as `~`.
+fn log_line(record: &log::Record<'_>) -> String {
+    format!(
+        "{}: {}",
+        record.level().as_str().to_ascii_lowercase(),
+        logging::hide_home(&record.args().to_string())
+    )
 }
 
 /// Makes the barcode, writes every output and returns a one-line summary.
@@ -331,6 +391,56 @@ mod tests {
 
     fn parse(args: &[&str]) -> Result<Args, clap::Error> {
         parse_args(std::iter::once("frameprint-cli").chain(args.iter().copied()))
+    }
+
+    #[test]
+    fn each_v_logs_one_level_more() {
+        let verbose = |args: &[&str]| {
+            let mut all = vec!["film.mkv", "-o", "out.png"];
+            all.extend(args);
+            parse(&all).unwrap().verbose
+        };
+        assert_eq!(verbose(&[]), 0);
+        assert_eq!(verbose(&["-v"]), 1);
+        assert_eq!(verbose(&["-vv"]), 2);
+        assert_eq!(verbose(&["--verbose", "-vv"]), 3);
+
+        assert_eq!(log_level(0, None), LevelFilter::Warn);
+        assert_eq!(log_level(1, None), LevelFilter::Info);
+        assert_eq!(log_level(2, None), LevelFilter::Debug);
+        assert_eq!(log_level(3, None), LevelFilter::Trace);
+        assert_eq!(log_level(9, None), LevelFilter::Trace);
+        // FRAMEPRINT_LOG counts only without -v.
+        assert_eq!(log_level(0, Some("debug")), LevelFilter::Debug);
+        assert_eq!(log_level(0, Some("nonsense")), LevelFilter::Warn);
+        assert_eq!(log_level(1, Some("off")), LevelFilter::Info);
+    }
+
+    #[test]
+    fn log_lines_name_the_level_and_hide_the_home_folder() {
+        use log::Log;
+
+        let line = |level, message: &str| {
+            log_line(
+                &log::Record::builder()
+                    .level(level)
+                    .target("frameprint_core::barcode")
+                    .args(format_args!("{message}"))
+                    .build(),
+            )
+        };
+        assert_eq!(line(log::Level::Info, "done"), "info: done");
+        assert_eq!(line(log::Level::Debug, "running x"), "debug: running x");
+        if let Some(home) = std::env::home_dir() {
+            let message = format!("reading {}", home.join("film.mkv").display());
+            let shown = line(log::Level::Info, &message);
+            assert!(shown.starts_with("info: reading ~"), "{shown}");
+        }
+
+        // Only frameprint's own lines, not those of the libraries it uses.
+        let metadata = |target| log::Metadata::builder().target(target).build();
+        assert!(STDERR_LOGGER.enabled(&metadata("frameprint_core::video")));
+        assert!(!STDERR_LOGGER.enabled(&metadata("rayon")));
     }
 
     #[test]
@@ -729,6 +839,7 @@ mod tests {
             vibrance: None,
             crop: CropMode::Auto,
             quiet: false,
+            verbose: 0,
         };
         let mut log = Vec::new();
         let err = run(&args, &mut log).unwrap_err();

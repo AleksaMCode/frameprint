@@ -92,6 +92,7 @@ export const ABOUT: AboutInfo = {
       licence: "LGPL 3.0 or later",
     },
   },
+  logFile: "~\\AppData\\Local\\io.github.aleksamcode.frameprint\\logs\\frameprint.log",
   details: "frameprint 0.1.0 (commit 72bc3d623c98)\nLicence: MIT",
 };
 
@@ -120,6 +121,8 @@ export class FakeBackend {
   job = 0;
   /** While set, begin_render waits for it before answering. */
   beginGate: Promise<void> | null = null;
+  /** Why showing the log fails, if it does. */
+  showLogError: string | null = null;
 
   /** Replaces Tauri's IPC with this backend. */
   install(): void {
@@ -219,6 +222,10 @@ export class FakeBackend {
       case "copy_details":
         return this.copyError === null ? null : Promise.reject(this.copyError);
       case "open_link":
+        return null;
+      case "show_log":
+        return this.showLogError === null ? null : Promise.reject(this.showLogError);
+      case "plugin:log|log":
         return null;
       default:
         return Promise.reject(`the fake backend does not know ${cmd}`);

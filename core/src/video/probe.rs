@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde::Deserialize;
 
-use super::{Error, input_arg, tail};
+use super::{Error, command_line, input_arg, tail};
 use crate::ffmpeg::Tool;
 
 /// A positive rational number, e.g. the frame rate `30000/1001`.
@@ -31,6 +31,16 @@ impl Rational {
     /// The value as a float.
     pub fn as_f64(self) -> f64 {
         f64::from(self.num) / f64::from(self.den)
+    }
+
+    /// The value for people: `24` for a whole number, otherwise the
+    /// fraction and its value, `24000/1001 (23.976)`.
+    pub fn readable(self) -> String {
+        if self.den == 1 {
+            self.num.to_string()
+        } else {
+            format!("{self} ({:.3})", self.as_f64())
+        }
     }
 }
 
@@ -129,8 +139,10 @@ fn delay(stream_start: Option<&str>, file_start: Option<&str>) -> f64 {
 /// [`Error::Run`] or [`Error::Failed`] if `ffprobe` cannot run or fails, and
 /// the errors of [`parse_probe_output`].
 pub fn probe(ffprobe: &Path, input: &Path) -> Result<VideoInfo, Error> {
+    let args = probe_args(input)?;
+    log::debug!("running {}", command_line(ffprobe, &args));
     let output = Command::new(ffprobe)
-        .args(probe_args(input)?)
+        .args(args)
         .output()
         .map_err(|source| Error::Run {
             path: ffprobe.to_path_buf(),
@@ -268,6 +280,15 @@ mod tests {
         for bad in ["0/0", "24/0", "0/1", "-24/1", "x/1", "24/y", "", "1/2/3"] {
             assert_eq!(Rational::parse(bad), None, "{bad:?}");
         }
+        assert_eq!(Rational { num: 25, den: 1 }.readable(), "25");
+        assert_eq!(
+            Rational {
+                num: 24000,
+                den: 1001
+            }
+            .readable(),
+            "24000/1001 (23.976)"
+        );
         let rate = Rational::parse("30000/1001").unwrap();
         assert_eq!(rate.to_string(), "30000/1001");
         assert!((rate.as_f64() - 29.970_029_970_029_97).abs() < 1e-12);

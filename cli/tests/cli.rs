@@ -29,10 +29,12 @@ fn run<S: AsRef<OsStr>>(args: &[S]) -> Output {
     run_with_env(args, &[])
 }
 
-/// Runs frameprint-cli with extra environment variables.
+/// Runs frameprint-cli with extra environment variables. A log level set
+/// in the shell running the tests is left out.
 fn run_with_env<S: AsRef<OsStr>>(args: &[S], env: &[(&str, &str)]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_frameprint-cli"))
         .args(args)
+        .env_remove("FRAMEPRINT_LOG")
         .envs(env.iter().copied())
         .output()
         .expect("failed to start frameprint-cli")
@@ -467,6 +469,53 @@ fn quiet_hides_progress_but_keeps_the_summary() {
         let (_, _, pixels) = decode(&png);
         assert_eq!(pixels, [Srgb8::new(255, 0, 0); 4]);
     }
+}
+
+#[test]
+fn verbose_says_what_is_done_on_stderr() {
+    let Some(tools) = tools() else { return };
+    let clip = tools.make_clip(
+        "verbose.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=160x90:r=24:d=1,format=gbrp",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ],
+    );
+    let lines = |extra: &[&str], env: &[(&str, &str)]| {
+        let output = tools.run_on_with_env(&clip, 4, 1, extra, env);
+        assert!(output.status.success(), "{}", stderr(&output));
+        assert!(stdout(&output).starts_with("Wrote "));
+        stderr(&output)
+    };
+
+    // -v: each step, among the progress.
+    let info = lines(&["-q", "-v"], &[]);
+    assert!(info.starts_with("info: reading "), "{info}");
+    assert!(
+        info.contains("(full render, 4 stripes, average colours, crop auto)"),
+        "{info}"
+    );
+    assert!(info.contains("\ninfo: done: 24 frames in "), "{info}");
+    assert!(info.contains("\ninfo: saved "), "{info}");
+    assert!(!info.contains("debug:"), "{info}");
+
+    // -vv, or FRAMEPRINT_LOG without -v: the FFmpeg commands too.
+    for debug in [
+        lines(&["-q", "-vv"], &[]),
+        lines(&["-q"], &[("FRAMEPRINT_LOG", "debug")]),
+    ] {
+        assert!(debug.contains("\ndebug: running "), "{debug}");
+        assert!(debug.contains("\ninfo: done: "), "{debug}");
+    }
+
+    // Nothing by default.
+    assert_eq!(lines(&["-q"], &[]), "");
 }
 
 /// 1 s of a 160x60 red picture with 15-pixel black bars above and below, in

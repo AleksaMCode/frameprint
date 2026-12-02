@@ -196,7 +196,10 @@ impl Search {
             .iter()
             .find_map(|candidate| absolute(candidate).filter(|path| is_executable(path)))
         {
-            Some(found) => Ok(found),
+            Some(found) => {
+                log::debug!("found {} at {}", tool.name(), found.display());
+                Ok(found)
+            }
             None => Err(Error::NotFound { tool, searched }),
         }
     }
@@ -208,6 +211,7 @@ impl Search {
 fn configured(tool: Tool, path: &Path, origin: String) -> Result<PathBuf, Error> {
     absolute(path)
         .filter(|absolute| absolute.is_file())
+        .inspect(|found| log::debug!("using {} at {} ({origin})", tool.name(), found.display()))
         .ok_or_else(|| Error::MissingConfigured {
             tool,
             path: path.to_path_buf(),

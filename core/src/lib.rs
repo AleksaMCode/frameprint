@@ -16,6 +16,7 @@ pub mod colour;
 pub mod dominant;
 pub mod ffmpeg;
 pub mod json;
+pub mod logging;
 pub mod output;
 pub mod render;
 pub mod svg;

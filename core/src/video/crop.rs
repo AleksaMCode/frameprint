@@ -328,6 +328,7 @@ pub fn detect_crop(ffmpeg: &Path, input: &Path, info: &VideoInfo) -> Result<Opti
                 }
             }
             Err(err) => {
+                log::debug!("a crop detection sample failed: {err}");
                 first_error.get_or_insert(err);
             }
         }

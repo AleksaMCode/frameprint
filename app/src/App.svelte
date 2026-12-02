@@ -218,6 +218,13 @@
     }
   }
 
+  /** Shows the log, where a failure's details are; if even that fails, says so. */
+  function showLog(): void {
+    api.showLog().catch((reason: unknown) => {
+      error = `${error} (the log could not be shown: ${api.errorMessage(reason)})`;
+    });
+  }
+
   function describe(current: Status): string {
     const name = current.mode === "quick" ? "Quick preview" : "Full render";
     if (!current.decoding) {
@@ -363,7 +370,18 @@
         </div>
       {/if}
       {#if error}
-        <p class="error">{error}</p>
+        <p class="error">
+          <span>{error}</span>
+          <button
+            type="button"
+            class="link after-text"
+            onclick={() => {
+              showLog();
+            }}
+          >
+            Show log
+          </button>
+        </p>
       {:else if notice}
         <p class="notice">{notice}</p>
       {/if}

@@ -9,6 +9,7 @@ fn main() -> ExitCode {
     match frameprint_app::run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
+            log::error!("the app could not start: {err}");
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
