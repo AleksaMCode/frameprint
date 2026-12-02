@@ -23,7 +23,7 @@ export function runs(colours: readonly string[]): Run[] {
   const result: Run[] = [];
   colours.forEach((colour, index) => {
     const last = result.at(-1);
-    if (last !== undefined && last.colour === colour) {
+    if (last?.colour === colour) {
       last.length += 1;
     } else {
       result.push({ first: index, length: 1, colour });

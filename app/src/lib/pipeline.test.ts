@@ -17,9 +17,17 @@ function result(mode: "quick" | "full", colour: string): RenderResult {
 
 /** A render whose calls finish when the test says so. */
 class FakeRender {
-  calls: { request: RenderRequest; progress: (p: Progress) => void; finish: (r: RenderResult) => void; fail: (e: unknown) => void }[] = [];
+  calls: {
+    request: RenderRequest;
+    progress: (p: Progress) => void;
+    finish: (r: RenderResult) => void;
+    fail: (e: unknown) => void;
+  }[] = [];
 
-  readonly render = (request: RenderRequest, progress: (p: Progress) => void): Promise<RenderResult> =>
+  readonly render = (
+    request: RenderRequest,
+    progress: (p: Progress) => void,
+  ): Promise<RenderResult> =>
     new Promise((finish, fail) => {
       this.calls.push({ request, progress, finish, fail });
     });
@@ -28,7 +36,11 @@ class FakeRender {
 /** Lets awaited promises settle. */
 const settle = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
-function recorder(): PipelineEvents & { statuses: (Status | null)[]; results: RenderResult[]; errors: string[] } {
+function recorder(): PipelineEvents & {
+  statuses: (Status | null)[];
+  results: RenderResult[];
+  errors: string[];
+} {
   const events = {
     statuses: [] as (Status | null)[],
     results: [] as RenderResult[],

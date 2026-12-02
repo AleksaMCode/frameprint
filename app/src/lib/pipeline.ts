@@ -2,7 +2,14 @@
 // Starting again, or stopping, makes everything from the older run silent:
 // its progress, results and errors are dropped.
 
-import { errorMessage, isCancelled, type Mode, type Progress, type RenderRequest, type RenderResult } from "./api";
+import {
+  errorMessage,
+  isCancelled,
+  type Mode,
+  type Progress,
+  type RenderRequest,
+  type RenderResult,
+} from "./api";
 
 /** What is being computed, and how far it has got. */
 export interface Status {
@@ -19,7 +26,10 @@ export interface PipelineEvents {
   error(message: string): void;
 }
 
-export type RenderFunction = (request: RenderRequest, onProgress: (progress: Progress) => void) => Promise<RenderResult>;
+export type RenderFunction = (
+  request: RenderRequest,
+  onProgress: (progress: Progress) => void,
+) => Promise<RenderResult>;
 
 /** The modes run, in order. */
 export const MODES: readonly Mode[] = ["quick", "full"];

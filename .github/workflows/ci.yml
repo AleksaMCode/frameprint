@@ -65,6 +65,8 @@ jobs:
       # command compiles the workspace.
       - name: Check, test and build the frontend
         run: |
+          npm --prefix app run format:check
+          npm --prefix app run lint
           npm --prefix app run check
           npm --prefix app test
           npm --prefix app run build

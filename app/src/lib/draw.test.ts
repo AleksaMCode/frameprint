@@ -61,11 +61,15 @@ describe("wheelPieces", () => {
       for (const run of runs(colours)) {
         const border = run.first / colours.length;
         const top = pieces.findLastIndex(({ start, end }) =>
-          [border, border + 1].some((t) => Math.abs(start - t) < 1e-12 || Math.abs(end - t) < 1e-12),
+          [border, border + 1].some(
+            (t) => Math.abs(start - t) < 1e-12 || Math.abs(end - t) < 1e-12,
+          ),
         );
         const below = pieces
           .slice(0, top)
-          .some(({ start, end }) => [border - 1, border, border + 1].some((t) => start < t && t < end));
+          .some(({ start, end }) =>
+            [border - 1, border, border + 1].some((t) => start < t && t < end),
+          );
         expect(below, `${colours.join()} at ${border}`).toBe(true);
       }
     }

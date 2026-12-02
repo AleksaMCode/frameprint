@@ -7,7 +7,21 @@
   import { fileName, formatDuration, percent, saveName } from "./lib/format";
   import { Pipeline, type Status } from "./lib/pipeline";
 
-  const VIDEO_EXTENSIONS = ["mkv", "mp4", "m4v", "mov", "avi", "webm", "wmv", "mpg", "mpeg", "ts", "m2ts", "flv", "ogv"];
+  const VIDEO_EXTENSIONS = [
+    "mkv",
+    "mp4",
+    "m4v",
+    "mov",
+    "avi",
+    "webm",
+    "wmv",
+    "mpg",
+    "mpeg",
+    "ts",
+    "m2ts",
+    "flv",
+    "ogv",
+  ];
 
   const SIZES = [
     { value: "hd", label: "HD · 1920 × 1080" },
@@ -73,7 +87,9 @@
       notice = "";
       void pipeline.run(request);
     }, 250);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+    };
   });
 
   // Fit the preview into its frame at the chosen shape, at full pixel
@@ -121,7 +137,9 @@
     });
     return () => {
       observer.disconnect();
-      void unlisten.then((stop) => stop());
+      void unlisten.then((stop) => {
+        stop();
+      });
     };
   });
 
@@ -167,7 +185,8 @@
     notice = "Saving…";
     try {
       await api.save({ path, layout, hole, size });
-      const preview = result.mode === "quick" ? " (from the quick preview; the full render isn't finished)" : "";
+      const preview =
+        result.mode === "quick" ? " (from the quick preview; the full render isn't finished)" : "";
       notice = `Saved ${fileName(path)}${preview}`;
     } catch (reason) {
       notice = "";
@@ -226,15 +245,26 @@
       </label>
       <label>
         Stripes
-        <input type="number" min="1" max="100000" step="1" bind:value={stripes} class:invalid={!stripesValid} />
+        <input
+          type="number"
+          min="1"
+          max="100000"
+          step="1"
+          bind:value={stripes}
+          class:invalid={!stripesValid}
+        />
       </label>
     </fieldset>
 
     <fieldset>
       <legend>Layout</legend>
       <div class="segmented" role="radiogroup" aria-label="Layout">
-        <label class:checked={layout === "strip"}><input type="radio" value="strip" bind:group={layout} />Strip</label>
-        <label class:checked={layout === "wheel"}><input type="radio" value="wheel" bind:group={layout} />Wheel</label>
+        <label class:checked={layout === "strip"}>
+          <input type="radio" value="strip" bind:group={layout} />Strip
+        </label>
+        <label class:checked={layout === "wheel"}>
+          <input type="radio" value="wheel" bind:group={layout} />Wheel
+        </label>
       </div>
       {#if layout === "wheel"}
         <label>
@@ -257,7 +287,9 @@
       <div class="save">
         <button type="button" disabled={result === null} onclick={() => saveAs("png")}>PNG</button>
         <button type="button" disabled={result === null} onclick={() => saveAs("svg")}>SVG</button>
-        <button type="button" disabled={result === null} onclick={() => saveAs("json")}>JSON</button>
+        <button type="button" disabled={result === null} onclick={() => saveAs("json")}>
+          JSON
+        </button>
       </div>
     </fieldset>
   </aside>
@@ -277,14 +309,18 @@
           {/if}
         </div>
       {/if}
-      <canvas bind:this={canvas} class:hidden={result === null} aria-label="Barcode preview"></canvas>
+      <canvas bind:this={canvas} class:hidden={result === null} aria-label="Barcode preview"
+      ></canvas>
     </div>
 
     <footer>
       {#if status !== null}
         <div class="progress">
           <span>{describe(status)}</span>
-          <progress max="100" value={status.decoding ? percent(status.framesDone, status.framesExpected) : undefined}></progress>
+          <progress
+            max="100"
+            value={status.decoding ? percent(status.framesDone, status.framesExpected) : undefined}
+          ></progress>
           <button type="button" onclick={stop}>Cancel</button>
         </div>
       {/if}
@@ -295,8 +331,11 @@
       {/if}
       {#if result !== null}
         <p class="details">
-          {result.mode === "quick" ? "Quick preview" : "Full render"} · {result.colours.length} stripes ·
-          {formatDuration(result.durationMs)} · {result.crop === null ? "no crop" : `crop ${result.crop}`}
+          {result.mode === "quick" ? "Quick preview" : "Full render"} · {result.colours.length} stripes
+          ·
+          {formatDuration(result.durationMs)} · {result.crop === null
+            ? "no crop"
+            : `crop ${result.crop}`}
         </p>
       {/if}
     </footer>

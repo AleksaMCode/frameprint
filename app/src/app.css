@@ -211,7 +211,8 @@ button.primary {
 canvas {
   display: block;
   /* A checkerboard shows where the wheel is transparent. */
-  background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px 16px;
+  background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px
+    16px;
   box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
 }
 

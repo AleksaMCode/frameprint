@@ -43,7 +43,10 @@ export interface SaveRequest {
  * Computes a barcode, replacing any render in progress. Rejects with a
  * {@link RenderError}.
  */
-export function render(request: RenderRequest, onProgress: (progress: Progress) => void): Promise<RenderResult> {
+export function render(
+  request: RenderRequest,
+  onProgress: (progress: Progress) => void,
+): Promise<RenderResult> {
   const channel = new Channel<Progress>();
   channel.onmessage = onProgress;
   return invoke<RenderResult>("render", { request, onProgress: channel });
@@ -66,7 +69,9 @@ export function ffmpegPath(): Promise<string> {
 
 /** True for the error a replaced or cancelled render rejects with. */
 export function isCancelled(error: unknown): boolean {
-  return typeof error === "object" && error !== null && "kind" in error && error.kind === "cancelled";
+  return (
+    typeof error === "object" && error !== null && "kind" in error && error.kind === "cancelled"
+  );
 }
 
 /** A readable message for any rejection. */
@@ -74,7 +79,12 @@ export function errorMessage(error: unknown): string {
   if (typeof error === "string") {
     return error;
   }
-  if (typeof error === "object" && error !== null && "message" in error && typeof error.message === "string") {
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "message" in error &&
+    typeof error.message === "string"
+  ) {
     return error.message;
   }
   return String(error);
