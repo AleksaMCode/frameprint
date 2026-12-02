@@ -6,7 +6,7 @@ APP := app
 LLVM_COV_VERSION ?= 0.9.2
 AUDIT_VERSION ?= 0.23.0
 
-.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit fetch-ffmpeg app-deps app-frontend app-dev
+.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-frontend app-dev app-audit app-audit-fix
 
 # The desktop app embeds its built frontend, so every target that compiles
 # the whole workspace builds the frontend first.
@@ -44,7 +44,9 @@ coverage: app-frontend ## Run the tests with coverage and print the percentages
 audit-tools: ## Install cargo-audit locally (needed once for `make audit`)
 	$(CARGO) install cargo-audit --version $(AUDIT_VERSION) --locked
 
-audit: ## Check Cargo.lock against the RustSec advisory database
+audit: audit-cargo app-audit ## Check Cargo.lock and the app's package-lock.json for known vulnerabilities
+
+audit-cargo: ## Check Cargo.lock against the RustSec advisory database
 	$(CARGO) audit
 
 fetch-ffmpeg: ## Download the pinned LGPL FFmpeg build into app/src-tauri/binaries/
@@ -60,3 +62,9 @@ app-frontend: app-deps ## Build the app's frontend into app/dist
 
 app-dev: app-deps ## Run the desktop app, reloading on changes
 	$(NPM) --prefix $(APP) run tauri dev
+
+app-audit: ## Check the app's package-lock.json against the npm advisory database
+	$(NPM) --prefix $(APP) audit
+
+app-audit-fix: ## Update vulnerable frontend packages where a fixed version fits package.json
+	$(NPM) --prefix $(APP) audit fix
