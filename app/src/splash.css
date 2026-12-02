@@ -1,0 +1,178 @@
+/*
+  The splash on start (index.html, splash.ts). Until splash.ts adds a class
+  it shows only the middle of the film frame. With `playing` it animates:
+  the stripes grow in from left to right (55 ms apart, 220 ms each), then
+  the top and bottom bands snap into place with a small overshoot, the
+  outline appears and the name fades in, all done by 1.45 s. With `still`
+  (reduced motion) it shows the finished icon at once. With `leaving` it
+  fades out.
+*/
+
+.splash {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg);
+  transition: opacity 250ms ease;
+}
+
+.splash.leaving {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.splash-icon {
+  width: 160px;
+  height: 160px;
+}
+
+.splash-name {
+  margin: 0;
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  opacity: 0;
+}
+
+.splash-stripe {
+  transform: scaleY(0);
+  transform-origin: center;
+  transform-box: fill-box;
+}
+
+.splash-band,
+.splash-outline {
+  opacity: 0;
+}
+
+.splash.playing .splash-stripe {
+  animation: splash-grow 220ms cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
+}
+
+.splash.playing .splash-stripe:nth-child(2) {
+  animation-delay: 55ms;
+}
+
+.splash.playing .splash-stripe:nth-child(3) {
+  animation-delay: 110ms;
+}
+
+.splash.playing .splash-stripe:nth-child(4) {
+  animation-delay: 165ms;
+}
+
+.splash.playing .splash-stripe:nth-child(5) {
+  animation-delay: 220ms;
+}
+
+.splash.playing .splash-stripe:nth-child(6) {
+  animation-delay: 275ms;
+}
+
+.splash.playing .splash-stripe:nth-child(7) {
+  animation-delay: 330ms;
+}
+
+.splash.playing .splash-stripe:nth-child(8) {
+  animation-delay: 385ms;
+}
+
+.splash.playing .splash-stripe:nth-child(9) {
+  animation-delay: 440ms;
+}
+
+.splash.playing .splash-stripe:nth-child(10) {
+  animation-delay: 495ms;
+}
+
+.splash.playing .splash-stripe:nth-child(11) {
+  animation-delay: 550ms;
+}
+
+.splash.playing .splash-stripe:nth-child(12) {
+  animation-delay: 605ms;
+}
+
+.splash.playing .splash-stripe:nth-child(13) {
+  animation-delay: 660ms;
+}
+
+.splash.playing .splash-top {
+  animation: splash-snap-top 320ms cubic-bezier(0.3, 1.7, 0.55, 1) 950ms forwards;
+}
+
+.splash.playing .splash-bottom {
+  animation: splash-snap-bottom 320ms cubic-bezier(0.3, 1.7, 0.55, 1) 950ms forwards;
+}
+
+.splash.playing .splash-outline {
+  animation: splash-appear 150ms ease-out 1150ms forwards;
+}
+
+.splash.playing .splash-name {
+  animation: splash-name-in 300ms ease-out 1150ms forwards;
+}
+
+.splash.still .splash-stripe {
+  transform: none;
+}
+
+.splash.still .splash-band,
+.splash.still .splash-outline,
+.splash.still .splash-name {
+  opacity: 1;
+}
+
+@keyframes splash-grow {
+  to {
+    transform: none;
+  }
+}
+
+@keyframes splash-snap-top {
+  from {
+    opacity: 0;
+    transform: translateY(-14px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes splash-snap-bottom {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes splash-appear {
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes splash-name-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}

@@ -14,6 +14,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tauri::ipc::Channel;
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
 use tauri_plugin_opener::OpenerExt;
@@ -169,6 +170,16 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Arc::new(Session::default()))
+        // The window starts hidden (tauri.conf.json) and shows once its page
+        // has loaded: the splash is then its first sight, not a blank web
+        // view, which is white until the page paints, also in dark mode.
+        .on_page_load(|webview, payload| {
+            if payload.event() == PageLoadEvent::Finished
+                && let Err(err) = webview.window().show()
+            {
+                log::error!("the window could not be shown: {}", describe(&err));
+            }
+        })
         .setup(|app| {
             logging::log_start(log_file(app.handle()).as_deref());
             // Finding FFmpeg runs it; the window need not wait for that.
