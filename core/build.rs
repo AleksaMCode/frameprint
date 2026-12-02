@@ -37,10 +37,19 @@ fn watch_head(dir: &Path) {
     if let Some(file) = git_path(dir, &branch) {
         if file.is_file() {
             watch(&file);
-        } else if let Some(folder) = file.parent() {
-            // A branch kept only in packed-refs gets its own file at its next
-            // commit, in this folder.
-            watch(folder);
+        } else if let Some(refs) = git_path(dir, "refs") {
+            // A branch kept only in packed-refs gets its own file when it
+            // next moves, maybe in folders that do not exist yet (for
+            // `feat/x`, `refs/heads/feat`). Watch the nearest folder that
+            // does, up to `refs`: Cargo notices files appearing inside it.
+            if let Some(folder) = file
+                .ancestors()
+                .skip(1)
+                .take_while(|folder| folder.starts_with(&refs))
+                .find(|folder| folder.is_dir())
+            {
+                watch(folder);
+            }
         }
     }
     for shared in ["packed-refs", "reftable"] {
