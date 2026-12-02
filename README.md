@@ -1,4 +1,4 @@
-# <img src="./resources/icon.svg" alt="Frameprint logo" width="150" align="right"> Frameprint
+# <img src="./resources/icon.svg" alt="frameprint logo" width="150" align="right"> frameprint
 
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
