@@ -1,6 +1,7 @@
 //! What the library logs while it renders and saves, caught by a logger
-//! that keeps each line. Tests run side by side in one process, so each one
-//! reads only the lines logged on its own thread.
+//! that keeps each line. The logger and its level are shared by the whole
+//! process, so the tests take turns (see [`keep_lines`]), and each reads
+//! only the lines logged on its own thread.
 //!
 //! Skipped when the FFmpeg sidecars are missing, unless
 //! `FRAMEPRINT_REQUIRE_FFMPEG=1` (as in CI).
@@ -14,7 +15,7 @@ use std::ffi::OsString;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
 
 use frameprint_core::barcode::{self, CropMode, Mode, Options, Tools};
@@ -51,10 +52,19 @@ static KEEPER: Keeper = Keeper {
     lines: Mutex::new(Vec::new()),
 };
 
-/// Starts keeping lines; the first test to call it installs the logger.
-fn keep_lines() {
+/// Held by the test that is running: the log level is one for the whole
+/// process, so a test that changes it must not run beside one that logs.
+static TURN: Mutex<()> = Mutex::new(());
+
+/// Waits for this test's turn, then keeps every line until the returned
+/// guard is dropped. The first test to call it installs the logger. Taken
+/// at the start of a test, before anything is logged.
+fn keep_lines() -> MutexGuard<'static, ()> {
+    // A test that failed holding the turn has already reported its failure.
+    let turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let _ = log::set_logger(&KEEPER);
     log::set_max_level(LevelFilter::Trace);
+    turn
 }
 
 /// The lines this thread logged, as `level message`.
@@ -103,9 +113,9 @@ fn red_clip(tools: &Tools, dir: &Path) -> PathBuf {
 
 #[test]
 fn a_render_and_a_save_are_logged() {
+    let _turn = keep_lines();
     let Some((tools, dir)) = tools() else { return };
     let clip = red_clip(&tools, dir.path());
-    keep_lines();
 
     let mut options = Options::new(4);
     options.crop = CropMode::Off;
@@ -168,9 +178,9 @@ fn tools_path(tools: &Tools, tool: Tool) -> &Path {
 
 #[test]
 fn a_cancelled_render_says_how_far_it_got() {
+    let _turn = keep_lines();
     let Some((tools, dir)) = tools() else { return };
     let clip = red_clip(&tools, dir.path());
-    keep_lines();
 
     let mut options = Options::new(4);
     options.mode = Mode::Quick;
@@ -214,8 +224,9 @@ fn a_cancelled_render_says_how_far_it_got() {
 
 #[test]
 fn nothing_is_logged_when_no_logger_wants_it() {
-    // The level the program sets is what the library's lines obey.
-    keep_lines();
+    // The level the program sets is what the library's lines obey. It is
+    // set back before the turn ends.
+    let _turn = keep_lines();
     log::set_max_level(LevelFilter::Off);
     log::info!(target: logging::TARGET, "hidden");
     log::set_max_level(LevelFilter::Trace);
