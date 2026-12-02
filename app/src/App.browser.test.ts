@@ -288,6 +288,44 @@ describe("the main window", () => {
     expect(document.querySelector(".preview .error")).toBeNull();
   });
 
+  it("renders a cancelled video again when it is reopened", async () => {
+    await openFilm();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await settle();
+
+    await page.getByRole("button", { name: "Open video…" }).click();
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request).toMatchObject({ input: "C:\\films\\film.mkv", mode: "quick" });
+
+    // Dropping it works the same way.
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await backend.drop("C:\\films\\film.mkv");
+    await expect.poll(() => backend.renders.length).toBe(3);
+  });
+
+  it("tries a failed video again when it is reopened", async () => {
+    await openFilm();
+    backend.latest.fail("ffprobe failed");
+    await expect.element(page.getByText("ffprobe failed")).toBeVisible();
+
+    await page.getByRole("button", { name: "Open video…" }).click();
+    await expect.poll(() => backend.renders.length).toBe(2);
+    await expect.element(page.getByText("ffprobe failed")).not.toBeInTheDocument();
+  });
+
+  it("keeps a running render when its video is reopened", async () => {
+    await openFilm();
+    const running = backend.latest;
+    await page.getByRole("button", { name: "Open video…" }).click();
+    await settle();
+    expect(backend.renders).toHaveLength(1);
+    expect(backend.sent("cancel")).toHaveLength(0);
+    running.finish(["#ff0000"]);
+    await expect.element(page.getByText(/^Quick preview\s+·/)).toBeVisible();
+  });
+
   it("says why a render failed", async () => {
     await openFilm();
     backend.latest.fail("could not read film.mkv: ffprobe failed");

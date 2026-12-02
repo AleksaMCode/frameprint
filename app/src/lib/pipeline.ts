@@ -90,6 +90,11 @@ export class Pipeline {
     this.#events.status(null);
   }
 
+  /** True while a run is going (not finished, failed, replaced or stopped). */
+  get running(): boolean {
+    return this.#running;
+  }
+
   /**
    * Silences the current run: nothing more from it is shown. Returns whether
    * one was still going, in which case the caller also cancels it in the app.

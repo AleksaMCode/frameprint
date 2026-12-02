@@ -155,11 +155,14 @@ describe("Pipeline", () => {
   it("says whether stopping cut a run short", async () => {
     const fake = new FakeRender();
     const pipeline = new Pipeline(fake.render, recorder());
+    expect(pipeline.running).toBe(false);
     expect(pipeline.stop()).toBe(false);
 
     const done = pipeline.run(REQUEST);
     await settle();
+    expect(pipeline.running).toBe(true);
     expect(pipeline.stop()).toBe(true);
+    expect(pipeline.running).toBe(false);
     expect(pipeline.stop()).toBe(false);
     fake.calls[0]?.fail({ kind: "cancelled" });
     await done;
@@ -170,6 +173,7 @@ describe("Pipeline", () => {
     await settle();
     fake.calls[2]?.finish(result("full", "#ff0000"));
     await finished;
+    expect(pipeline.running).toBe(false);
     expect(pipeline.stop()).toBe(false);
 
     // A replaced run leaves the newer one going.

@@ -52,6 +52,8 @@
   let vibrance = $state(1);
   let crop = $state<api.CropChoice>("auto");
   let stripes = $state(1920);
+  /** Bumped to render the same video again, e.g. after a cancel. */
+  let attempt = $state(0);
   // How to show and save it.
   let layout = $state<Layout>("strip");
   let hole = $state(20);
@@ -83,6 +85,8 @@
   // so dragging a slider or typing a number starts one render, not one per
   // step.
   $effect(() => {
+    // eslint-disable-next-line @typescript-eslint/no-meaningless-void-operator -- reading attempt makes this effect depend on it, so choosing the same video again starts a new run
+    void attempt;
     const request =
       input !== null && stripesValid ? { input, stripes, method, k, vibrance, crop } : null;
     untrack(() => {
@@ -152,10 +156,17 @@
     };
   });
 
+  /**
+   * Renders `path`. Choosing the video already shown renders it again when
+   * nothing is running (after a cancel or a failure), and leaves a running
+   * render alone.
+   */
   function choose(path: string): void {
     if (path !== input) {
       result = null;
       input = path;
+    } else if (!pipeline.running) {
+      attempt += 1;
     }
   }
 
