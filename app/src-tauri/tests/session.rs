@@ -1,11 +1,14 @@
 //! The app's session with the real FFmpeg sidecars: what the window gets
-//! for a render, saving, and renders replaced or cancelled part-way.
+//! for a render, saving, and renders replaced or cancelled part-way. A
+//! render to be stopped is held in its progress callback until the test has
+//! acted, so the tests never depend on timing.
 //!
 //! Skipped when the sidecars are missing, unless `FRAMEPRINT_REQUIRE_FFMPEG=1`
 //! (as in CI).
 
 #![expect(
     clippy::unwrap_used,
+    clippy::expect_used,
     reason = "test setup helpers: a failed setup must fail the test"
 )]
 
@@ -13,10 +16,12 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
+use std::sync::mpsc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use frameprint_app::protocol::{ColourMethod, CropChoice, LayoutChoice, RenderMode};
-use frameprint_app::{RenderError, RenderRequest, SaveRequest, Session};
+use frameprint_app::{RenderError, RenderRequest, RenderResult, SaveRequest, Session};
 use frameprint_core::barcode::Tools;
 use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
 use tempfile::TempDir;
@@ -120,6 +125,57 @@ fn request(input: &Path, mode: RenderMode, stripes: u32) -> RenderRequest {
     }
 }
 
+/// A render running on another thread, held part-way through decoding.
+struct HeldRender {
+    release: mpsc::Sender<()>,
+    thread: JoinHandle<(Result<RenderResult, RenderError>, u64, u64)>,
+}
+
+impl HeldRender {
+    /// Begins a render (as the window's request would) and runs it on another
+    /// thread; returns once decoding is under way, with the render paused in
+    /// its progress callback until [`HeldRender::finish`].
+    fn start(session: &Arc<Session>, tools: &Tools, request: RenderRequest) -> Self {
+        let (entered, decoding) = mpsc::channel();
+        let (release, released) = mpsc::channel::<()>();
+        let session = Arc::clone(session);
+        let tools = tools.clone();
+        let job = session.begin();
+        let thread = std::thread::spawn(move || {
+            let mut held = false;
+            let (mut done, mut expected) = (0, 0);
+            let result = session.render(job, &tools, &request, &mut |progress| {
+                (done, expected) = (progress.frames_done, progress.frames_expected);
+                if !held && progress.frames_done > 0 {
+                    held = true;
+                    entered.send(()).unwrap();
+                    released.recv().unwrap();
+                }
+            });
+            (result, done, expected)
+        });
+        decoding
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the render never started decoding");
+        Self { release, thread }
+    }
+
+    /// Lets the render go on; returns its result and how many of the
+    /// expected frames it had decoded when it ended.
+    fn finish(self) -> (Result<RenderResult, RenderError>, u64, u64) {
+        self.release.send(()).unwrap();
+        let released = Instant::now();
+        let outcome = self.thread.join().unwrap();
+        // A stopped render ends at its next frame, not after the whole video.
+        assert!(
+            released.elapsed() < Duration::from_secs(10),
+            "{:?}",
+            released.elapsed()
+        );
+        outcome
+    }
+}
+
 #[test]
 fn quick_then_full_render_and_save() {
     let Some(tools) = tools() else { return };
@@ -178,17 +234,9 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
     let short = red_blue(&tools, dir.path());
     let session = Arc::new(Session::default());
 
-    // Start a long full render, then a short one: the long one stops.
-    let started = Instant::now();
-    let background = {
-        let session = Arc::clone(&session);
-        let tools = tools.clone();
-        let request = request(&long, RenderMode::Full, 100);
-        // The number is taken when the request arrives, before the work starts.
-        let job = session.begin();
-        std::thread::spawn(move || session.render(job, &tools, &request, &mut |_| {}))
-    };
-    std::thread::sleep(Duration::from_millis(500));
+    // A long full render is decoding when a short one is asked for: the
+    // short one runs, and the long one stops part-way.
+    let running = HeldRender::start(&session, &tools, request(&long, RenderMode::Full, 100));
     let short_result = session
         .render(
             session.begin(),
@@ -198,12 +246,9 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
         )
         .unwrap();
     assert_eq!(short_result.colours, ["#ff0000", "#0000ff"]);
-    assert_eq!(background.join().unwrap(), Err(RenderError::Cancelled));
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
+    let (result, done, expected) = running.finish();
+    assert_eq!(result, Err(RenderError::Cancelled));
+    assert!(0 < done && done < expected, "{done} of {expected} frames");
 
     // The short render is what gets saved, not the replaced one.
     let json = dir.path().join("stripes.json");
@@ -221,18 +266,17 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
             .contains("\"input\": \"red-blue.mkv\"")
     );
 
-    // A cancel stops a render too.
-    let background = {
-        let session = Arc::clone(&session);
-        let tools = tools.clone();
-        let request = request(&long, RenderMode::Full, 100);
-        // The number is taken when the request arrives, before the work starts.
-        let job = session.begin();
-        std::thread::spawn(move || session.render(job, &tools, &request, &mut |_| {}))
-    };
-    std::thread::sleep(Duration::from_millis(500));
+    // A cancel stops a decoding render too, and nothing new is kept.
+    let running = HeldRender::start(&session, &tools, request(&long, RenderMode::Full, 100));
     session.cancel();
-    assert_eq!(background.join().unwrap(), Err(RenderError::Cancelled));
+    let (result, done, expected) = running.finish();
+    assert_eq!(result, Err(RenderError::Cancelled));
+    assert!(0 < done && done < expected, "{done} of {expected} frames");
+    assert!(
+        std::fs::read_to_string(&json)
+            .unwrap()
+            .contains("\"input\": \"red-blue.mkv\"")
+    );
 }
 
 #[test]
