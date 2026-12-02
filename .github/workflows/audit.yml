@@ -44,5 +44,16 @@ jobs:
         if: steps.cache-cargo-audit.outputs.cache-hit != 'true'
         run: make audit-tools
 
-      - name: Audit dependencies
-        run: make audit
+      - name: Audit Rust dependencies
+        run: make audit-cargo
+
+      # npm audit reads only package-lock.json, so nothing is installed.
+      - uses: actions/setup-node@v7
+        if: ${{ !cancelled() }}
+        with:
+          node-version-file: app/.node-version
+
+      # Runs even when the Rust audit failed, so both results are reported.
+      - name: Audit frontend dependencies
+        if: ${{ !cancelled() }}
+        run: make app-audit
