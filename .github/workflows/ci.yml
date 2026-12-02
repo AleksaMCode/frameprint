@@ -61,6 +61,18 @@ jobs:
       - name: Install frontend packages
         run: npm --prefix app ci
 
+      # The frontend's component tests run in Playwright's headless Chromium.
+      # The browser is kept until Playwright's version (in the lock file)
+      # changes; the system libraries it needs on Linux are installed each time.
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+
+      - name: Install Playwright's Chromium
+        run: npm --prefix app run browsers -- --with-deps
+
       # The app embeds the built frontend, so it is built before any cargo
       # command compiles the workspace.
       - name: Check, test and build the frontend

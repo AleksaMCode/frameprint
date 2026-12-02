@@ -1,0 +1,301 @@
+// The main window, mounted in Chromium with a fake backend: opening and
+// dropping videos, the quick-then-full renders, settings, cancelling and
+// saving, as a user would do them.
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { page } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-svelte";
+import App from "./App.svelte";
+import { FakeBackend } from "./test/backend";
+
+let backend: FakeBackend;
+
+beforeEach(async () => {
+  await page.viewport(1200, 780);
+  backend = new FakeBackend();
+  backend.install();
+});
+
+// Unmount first, and let the window finish removing its event listeners
+// (which happens a moment later, through the mocks) before removing them.
+afterEach(async () => {
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  backend.uninstall();
+});
+
+/** Lets the window's 250 ms pause before rendering pass, and a bit more. */
+function settle(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 400));
+}
+
+/** Mounts the window and opens a video with the open dialog. */
+async function openFilm(): Promise<void> {
+  await render(App);
+  await page.getByRole("button", { name: "Open video…" }).click();
+  await expect.poll(() => backend.renders.length).toBe(1);
+}
+
+function canvas(): HTMLCanvasElement {
+  const element = document.querySelector("canvas");
+  if (element === null) {
+    throw new Error("no canvas");
+  }
+  return element;
+}
+
+/** The colour of the preview's pixel at fractions of its width and height. */
+function pixelAt(across: number, down = 0.5): number[] {
+  const element = canvas();
+  const context = element.getContext("2d");
+  const x = Math.min(element.width - 1, Math.floor(element.width * across));
+  const y = Math.min(element.height - 1, Math.floor(element.height * down));
+  const data = context?.getImageData(x, y, 1, 1).data;
+  return [...(data ?? [])];
+}
+
+const SAVE_BUTTONS = ["PNG", "SVG", "JSON"];
+
+describe("the main window", () => {
+  it("starts empty, with nothing to save", async () => {
+    await render(App);
+    await expect.element(page.getByText("Open or drop a video to see its barcode.")).toBeVisible();
+    for (const name of SAVE_BUTTONS) {
+      await expect.element(page.getByRole("button", { name })).toBeDisabled();
+    }
+    await expect.poll(() => backend.sent("ffmpeg_path").length).toBe(1);
+    await expect.element(page.getByText(/FFmpeg was not found/)).not.toBeInTheDocument();
+    expect(backend.renders).toHaveLength(0);
+  });
+
+  it("warns when FFmpeg is missing", async () => {
+    backend.ffmpeg = { missing: "ffmpeg not found next to the program or on PATH" };
+    await render(App);
+    await expect
+      .element(
+        page.getByText(
+          "FFmpeg was not found, so videos can't be read: ffmpeg not found next to the program or on PATH",
+        ),
+      )
+      .toBeVisible();
+  });
+
+  it("shows a quick preview, then replaces it with the full render", async () => {
+    await openFilm();
+    expect(backend.sent("plugin:dialog|open")).toHaveLength(1);
+    await expect.element(page.getByText("film.mkv")).toBeVisible();
+
+    const quick = backend.latest;
+    expect(quick.request).toEqual({
+      input: "C:\\films\\film.mkv",
+      mode: "quick",
+      stripes: 1920,
+      method: "average",
+      k: 5,
+      vibrance: 1,
+      crop: "auto",
+    });
+    await expect.element(page.getByText("Reading the video…")).toBeVisible();
+    quick.progress(5, 10);
+    await expect.element(page.getByText("Quick preview: 50%")).toBeVisible();
+    await expect.element(page.getByRole("progressbar")).toHaveAttribute("value", "50");
+
+    quick.finish(["#ff0000", "#0000ff"]);
+    await expect
+      .element(page.getByText(/^Quick preview\s+·\s+2 stripes\s+·\s+0:02\s+·\s+no crop$/))
+      .toBeVisible();
+    await expect.element(page.getByLabelText("Barcode preview")).toBeVisible();
+    for (const name of SAVE_BUTTONS) {
+      await expect.element(page.getByRole("button", { name })).toBeEnabled();
+    }
+    // The strip is drawn by column: red on the left, blue on the right.
+    expect(pixelAt(0)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.99)).toEqual([0, 0, 255, 255]);
+
+    // The full render starts by itself.
+    await expect.poll(() => backend.renders.length).toBe(2);
+    const full = backend.latest;
+    expect(full.request).toEqual({ ...quick.request, mode: "full" });
+    await expect.element(page.getByText("Full render: starting…")).toBeVisible();
+    full.finish(["#00ff00", "#00ff00"], { crop: "1920:800:0:140" });
+    await expect
+      .element(page.getByText(/^Full render\s+·\s+2 stripes\s+·\s+0:02\s+·\s+crop 1920:800:0:140$/))
+      .toBeVisible();
+    expect(pixelAt(0)).toEqual([0, 255, 0, 255]);
+    // Finished: no progress, nothing more to render.
+    await expect.element(page.getByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+    await settle();
+    expect(backend.renders).toHaveLength(2);
+  });
+
+  it("does nothing when the open dialog is cancelled", async () => {
+    backend.openPath = null;
+    await render(App);
+    await page.getByRole("button", { name: "Open video…" }).click();
+    await settle();
+    expect(backend.renders).toHaveLength(0);
+    await expect.element(page.getByText("Open or drop a video to see its barcode.")).toBeVisible();
+  });
+
+  it("highlights the window while a file is dragged over it, and renders a dropped one", async () => {
+    await render(App);
+    const main = page.getByRole("main");
+    // Let the window start listening for drag-and-drop events.
+    await settle();
+
+    await backend.dragOver();
+    await expect.element(main).toHaveClass("dragging");
+    await backend.dragLeave();
+    await expect.element(main).not.toHaveClass("dragging");
+
+    await backend.drop("D:\\videos\\other film.mp4");
+    await expect.element(main).not.toHaveClass("dragging");
+    await expect.element(page.getByText("other film.mp4")).toBeVisible();
+    await expect.poll(() => backend.renders.length).toBe(1);
+    expect(backend.latest.request.input).toBe("D:\\videos\\other film.mp4");
+  });
+
+  it("renders again when a colour setting changes", async () => {
+    await openFilm();
+    await expect.element(page.getByLabelText(/Clusters/)).not.toBeInTheDocument();
+
+    await page.getByRole("combobox", { name: "Stripe colour" }).selectOptions("dominant");
+    await expect.element(page.getByLabelText(/Clusters/)).toBeVisible();
+    await expect.element(page.getByLabelText(/Vibrance/)).toBeVisible();
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request).toMatchObject({ mode: "quick", method: "dominant" });
+
+    await page.getByRole("combobox", { name: "Black bars" }).selectOptions("off");
+    await expect.poll(() => backend.renders.length).toBe(3);
+    expect(backend.latest.request).toMatchObject({ mode: "quick", crop: "off" });
+
+    // An answer for a replaced render is dropped.
+    backend.renders[0]?.finish(["#ff0000"]);
+    await settle();
+    await expect.element(page.getByText(/^Quick preview\s+·/)).not.toBeInTheDocument();
+  });
+
+  it("only redraws for the layout, hole and size", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000", "#0000ff"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    const shape = (): number => {
+      const { width, height } = canvas().getBoundingClientRect();
+      return Math.round((width / height) * 100) / 100;
+    };
+    expect(shape()).toBe(1.78);
+
+    await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
+    await page.getByText("Wheel", { exact: true }).click();
+    await expect.element(page.getByLabelText(/Hole/)).toBeVisible();
+    await expect.poll(shape).toBe(1);
+    // A wheel leaves the corners transparent.
+    expect(pixelAt(0, 0)[3]).toBe(0);
+    expect(pixelAt(0.5, 0.25)[3]).toBe(255);
+
+    await page.getByText("Strip", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Size" }).selectOptions("a3");
+    await expect.poll(shape).toBe(1.41);
+
+    await settle();
+    expect(backend.renders).toHaveLength(2);
+  });
+
+  it("flags an invalid stripe count and does not render it", async () => {
+    await openFilm();
+    const stripes = page.getByRole("spinbutton", { name: "Stripes" });
+    await stripes.fill("0");
+    await expect.element(stripes).toHaveClass("invalid");
+    await settle();
+    expect(backend.renders).toHaveLength(1);
+
+    await stripes.fill("8");
+    await expect.element(stripes).not.toHaveClass("invalid");
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request.stripes).toBe(8);
+  });
+
+  it("cancels a render", async () => {
+    await openFilm();
+    backend.latest.progress(1, 10);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    expect(backend.sent("cancel")).toHaveLength(1);
+    await expect.element(page.getByRole("progressbar")).not.toBeInTheDocument();
+    // The backend then reports the cancel; that is not an error.
+    backend.latest.cancelled();
+    await settle();
+    expect(document.querySelector(".preview .error")).toBeNull();
+    expect(backend.renders).toHaveLength(1);
+  });
+
+  it("says why a render failed", async () => {
+    await openFilm();
+    backend.latest.fail("could not read film.mkv: ffprobe failed");
+    await expect.element(page.getByText("could not read film.mkv: ffprobe failed")).toBeVisible();
+    await expect.element(page.getByRole("progressbar")).not.toBeInTheDocument();
+  });
+
+  it("saves with the chosen layout, hole and size", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000", "#0000ff"]);
+    await page.getByText("Wheel", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Size" }).selectOptions("1080x1080");
+
+    await page.getByRole("button", { name: "PNG" }).click();
+    await expect
+      .element(
+        page.getByText("Saved film.png (from the quick preview; the full render isn't finished)"),
+      )
+      .toBeVisible();
+    expect(backend.sent("plugin:dialog|save")).toEqual([
+      expect.objectContaining({
+        options: { defaultPath: "film.png", filters: [{ name: "PNG image", extensions: ["png"] }] },
+      }),
+    ]);
+    expect(backend.sent("save")).toEqual([
+      { request: { path: "C:\\films\\film.png", layout: "wheel", hole: 20, size: "1080x1080" } },
+    ]);
+
+    // After the full render, the note about the preview goes away.
+    await expect.poll(() => backend.renders.length).toBe(2);
+    backend.latest.finish(["#ff0000", "#0000ff"]);
+    backend.savePath = "C:\\out\\barcode.svg";
+    await page.getByRole("button", { name: "SVG" }).click();
+    await expect.element(page.getByText("Saved barcode.svg", { exact: true })).toBeVisible();
+  });
+
+  it("says why saving failed, and writes nothing when the dialog is cancelled", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000"]);
+    backend.saveError = "could not write C:\\films\\film.png: access denied";
+    await page.getByRole("button", { name: "PNG" }).click();
+    await expect
+      .element(page.getByText("could not write C:\\films\\film.png: access denied"))
+      .toBeVisible();
+
+    backend.savePath = null;
+    await page.getByRole("button", { name: "JSON" }).click();
+    await settle();
+    expect(backend.sent("save")).toHaveLength(1);
+  });
+
+  it("keeps the file name visible when the sidebar overflows", async () => {
+    await page.viewport(1000, 500);
+    await openFilm();
+    await page.getByRole("combobox", { name: "Stripe colour" }).selectOptions("dominant");
+    await expect.element(page.getByLabelText(/Vibrance/)).toBeVisible();
+    const name = page.getByText("film.mkv").element();
+    expect(name.getBoundingClientRect().height).toBeGreaterThan(10);
+    // The sidebar scrolls instead.
+    const sidebar = page.getByRole("complementary").element();
+    expect(sidebar.scrollHeight).toBeGreaterThan(sidebar.clientHeight);
+  });
+
+  it("opens the About panel from the sidebar", async () => {
+    await render(App);
+    await page.getByRole("button", { name: "About frameprint" }).click();
+    await expect.element(page.getByRole("dialog", { name: "frameprint" })).toBeVisible();
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+  });
+});

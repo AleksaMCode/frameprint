@@ -1,0 +1,168 @@
+// The About panel, mounted on its own in Chromium with a fake backend.
+
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { page, userEvent } from "vitest/browser";
+import { cleanup, render } from "vitest-browser-svelte";
+import About from "./About.svelte";
+import { ABOUT, FakeBackend } from "./test/backend";
+
+let backend: FakeBackend;
+
+beforeEach(() => {
+  backend = new FakeBackend();
+  backend.install();
+});
+
+// Unmount first, and let the window finish removing its event listeners
+// (which happens a moment later, through the mocks) before removing them.
+afterEach(async () => {
+  cleanup();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  backend.uninstall();
+});
+
+/** Mounts the panel, opened. */
+async function openPanel(): Promise<void> {
+  await render(About, { open: true });
+  await expect.element(page.getByText(/^Version 0\.1\.0/)).toBeVisible();
+}
+
+describe("the About panel", () => {
+  it("stays closed until asked", async () => {
+    await render(About, { open: false });
+    await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
+    expect(backend.sent("about")).toHaveLength(0);
+  });
+
+  it("shows the version, commit, author, licence and system", async () => {
+    await openPanel();
+    const dialog = page.getByRole("dialog", { name: "frameprint" });
+    await expect.element(dialog).toBeVisible();
+    await expect.element(dialog.getByText("· 72bc3d623c98")).toBeVisible();
+    await expect.element(dialog.getByText("Aleksa Majkić", { exact: false })).toBeVisible();
+    await expect.element(dialog.getByText("· aleksamcode@gmail.com")).toBeVisible();
+    await expect
+      .element(dialog.getByRole("definition").nth(1))
+      .toMatchTextContent(/^MIT\s+View licence$/);
+    await expect.element(dialog.getByText("windows x86_64")).toBeVisible();
+    await expect
+      .element(dialog.getByRole("button", { name: "github.com/AleksaMCode/frameprint" }))
+      .toBeVisible();
+  });
+
+  it("shows the licence text on request", async () => {
+    await openPanel();
+    await expect
+      .element(page.getByText("Copyright (c) 2026", { exact: false }))
+      .not.toBeInTheDocument();
+    await page.getByRole("button", { name: "View licence" }).click();
+    await expect
+      .element(page.getByText("Copyright (c) 2026 Aleksa Majkić", { exact: false }))
+      .toBeVisible();
+    await page.getByRole("button", { name: "Hide licence" }).click();
+    await expect
+      .element(page.getByText("Copyright (c) 2026", { exact: false }))
+      .not.toBeInTheDocument();
+  });
+
+  it("names the FFmpeg in use and its licence", async () => {
+    await openPanel();
+    await expect
+      .element(page.getByText(/FFmpeg n9\.1-7-gb19b76de55-20261130\s+\(shipped with frameprint\)/))
+      .toBeVisible();
+    await expect.element(page.getByText(/licensed under the\s+LGPL 3\.0 or later/)).toBeVisible();
+    await expect.element(page.getByText("C:\\frameprint\\ffmpeg.exe")).toBeVisible();
+  });
+
+  it("says when FFmpeg is installed on the computer rather than shipped", async () => {
+    backend.about = {
+      ...ABOUT,
+      ffmpeg: { Ok: { ...("Ok" in ABOUT.ffmpeg ? ABOUT.ffmpeg.Ok : never()), bundled: false } },
+    };
+    await openPanel();
+    await expect.element(page.getByText(/installed on this computer/)).toBeVisible();
+  });
+
+  it("says why FFmpeg is missing, without FFmpeg links", async () => {
+    backend.about = { ...ABOUT, ffmpeg: { Err: "ffmpeg not found on PATH" } };
+    await openPanel();
+    await expect
+      .element(page.getByText("FFmpeg was not found: ffmpeg not found on PATH"))
+      .toBeVisible();
+    await expect
+      .element(page.getByRole("button", { name: "FFmpeg source code" }))
+      .not.toBeInTheDocument();
+  });
+
+  it("opens pages by name only", async () => {
+    await openPanel();
+    for (const name of [
+      "github.com/AleksaMCode/frameprint",
+      "FFmpeg source code",
+      "FFmpeg licence",
+      "Open an issue",
+    ]) {
+      await page.getByRole("button", { name }).click();
+    }
+    expect(backend.sent("open_link")).toEqual([
+      { link: "repository" },
+      { link: "ffmpegSource" },
+      { link: "ffmpegLicence" },
+      { link: "issues" },
+    ]);
+  });
+
+  it("copies the details for a bug report, or says it could not", async () => {
+    await openPanel();
+    await expect
+      .element(page.getByText(/frameprint 0\.1\.0 \(commit 72bc3d623c98\)/))
+      .toBeVisible();
+    await page.getByRole("button", { name: "Copy details" }).click();
+    await expect.element(page.getByRole("status")).toHaveTextContent("Copied.");
+    expect(backend.sent("copy_details")).toHaveLength(1);
+
+    backend.copyError = "no clipboard";
+    await page.getByRole("button", { name: "Copy details" }).click();
+    await expect
+      .element(page.getByRole("status"))
+      .toMatchTextContent(/^Couldn't copy \(no clipboard\); select the text above instead\.$/);
+  });
+
+  it("closes with Close, Escape or a click outside, and reloads when opened again", async () => {
+    const panel = await render(About, { open: true });
+    const dialog = page.getByRole("dialog");
+    await expect.element(dialog).toBeVisible();
+
+    await page.getByRole("button", { name: "Close" }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+
+    await panel.rerender({ open: true });
+    await expect.element(dialog).toBeVisible();
+    await userEvent.keyboard("{Escape}");
+    await expect.element(dialog).not.toBeInTheDocument();
+
+    await panel.rerender({ open: true });
+    await expect.element(dialog).toBeVisible();
+    // The dialog element itself only receives clicks on its backdrop.
+    document.querySelector("dialog")?.click();
+    await expect.element(dialog).not.toBeInTheDocument();
+
+    // Every opening asks again: FFmpeg may have changed meanwhile.
+    expect(backend.sent("about")).toHaveLength(3);
+  });
+
+  it("lines up every value in the facts list", async () => {
+    await openPanel();
+    const starts = [...document.querySelectorAll(".about-facts dd")].map((dd) => {
+      const range = document.createRange();
+      range.selectNodeContents(dd);
+      return Math.round(range.getClientRects()[0]?.left ?? -1);
+    });
+    expect(starts).toHaveLength(4);
+    expect(new Set(starts).size).toBe(1);
+  });
+});
+
+function never(): never {
+  throw new Error("unreachable");
+}

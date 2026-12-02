@@ -1,3 +1,4 @@
 dist/
+.vitest/
 src-tauri/
 package-lock.json
