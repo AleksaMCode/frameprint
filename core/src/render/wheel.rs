@@ -192,6 +192,40 @@ pub(super) fn corners_differ(
         .any(|(dx, dy)| stripe_at(x + dx, y + dy) != middle)
 }
 
+/// Checks a layout's `near_an_edge` on a `width` × `height` canvas: wherever
+/// a pixel is left plain, a 16 × 16 grid of points in it all fall where its
+/// centre does, by `stripe_at` (in one stripe, or outside them all).
+#[cfg(test)]
+#[track_caller]
+pub(super) fn assert_plain_pixels_are_whole(
+    width: u32,
+    height: u32,
+    near_an_edge: impl Fn(f64, f64) -> bool,
+    stripe_at: impl Fn(f64, f64) -> Option<usize>,
+) {
+    const POINTS: u32 = 16;
+    for y in 0..height {
+        for x in 0..width {
+            let (x, y) = (f64::from(x) + 0.5_f64, f64::from(y) + 0.5_f64);
+            if near_an_edge(x, y) {
+                continue;
+            }
+            let centre = stripe_at(x, y);
+            for row in 0..POINTS {
+                for column in 0..POINTS {
+                    let offset = |i: u32| (f64::from(i) + 0.5_f64) / f64::from(POINTS) - 0.5_f64;
+                    let (px, py) = (x + offset(column), y + offset(row));
+                    assert_eq!(
+                        stripe_at(px, py),
+                        centre,
+                        "{width}×{height}: pixel ({x}, {y}) is plain, but ({px}, {py}) differs"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The RGBA value of pixel (`x`, `y`).
 fn shade(
     colours: &[Srgb8],

@@ -46,15 +46,24 @@ fn opaque(mut image: Image) -> Image {
 pub fn squares(colours: &[Srgb8], width: u32, height: u32, inward: bool) -> Result<Image, Error> {
     let colours = &*ring_order(colours, inward);
     let (canvas_width, canvas_height) = (f64::from(width), f64::from(height));
-    let stripe_at = |x, y| Some(frame_at(canvas_width, canvas_height, x, y, colours.len()));
     paint(
         colours,
         width,
         height,
-        |x, y| corners_differ(x, y, stripe_at),
-        stripe_at,
+        |x, y| near_an_edge(canvas_width, canvas_height, x, y, colours.len()),
+        |x, y| Some(frame_at(canvas_width, canvas_height, x, y, colours.len())),
     )
     .map(opaque)
+}
+
+/// True when the pixel centred at (`x`, `y`) may hold more than one frame.
+/// Probing its centre and corners never misses a frame, however thin: a
+/// point's frame only grows with its distance from the canvas's middle
+/// lines, which is largest at a corner and smallest at a corner or the
+/// centre, since a middle line can only run along a pixel's edge or
+/// through its centre.
+fn near_an_edge(width: f64, height: f64, x: f64, y: f64, frames: usize) -> bool {
+    corners_differ(x, y, |x, y| Some(frame_at(width, height, x, y, frames)))
 }
 
 #[cfg(test)]
@@ -72,6 +81,23 @@ mod tests {
     fn rgb(image: &Image, x: u32, y: u32) -> [u8; 3] {
         let colour = image.pixel(x, y).unwrap();
         [colour.r, colour.g, colour.b]
+    }
+
+    #[test]
+    fn no_pixel_a_frame_crosses_is_left_plain() {
+        // Odd sizes put a pixel across the middle lines; many frames make
+        // them thinner than a pixel.
+        for (width, height, frames) in
+            [(1, 1, 3), (5, 3, 9), (9, 9, 40), (31, 12, 7), (16, 16, 300)]
+        {
+            let (w, h) = (f64::from(width), f64::from(height));
+            crate::render::wheel::assert_plain_pixels_are_whole(
+                width,
+                height,
+                |x, y| near_an_edge(w, h, x, y, frames),
+                |x, y| Some(frame_at(w, h, x, y, frames)),
+            );
+        }
     }
 
     #[test]

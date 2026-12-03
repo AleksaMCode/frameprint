@@ -315,28 +315,12 @@ mod tests {
             (64, 64, 20, 1000),
         ] {
             let s = Spiral::new(width, height, turns);
-            for y in 0..height {
-                for x in 0..width {
-                    let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
-                    if near_an_edge(&s, x, y, stripes) {
-                        continue;
-                    }
-                    let centre = s.stripe_at(x, y, stripes);
-                    for row in 0..16 {
-                        for column in 0..16 {
-                            let (dx, dy) = (
-                                (f64::from(column) + 0.5) / 16.0 - 0.5,
-                                (f64::from(row) + 0.5) / 16.0 - 0.5,
-                            );
-                            assert_eq!(
-                                s.stripe_at(x + dx, y + dy, stripes),
-                                centre,
-                                "{width}×{height}, {turns} turns, pixel ({x}, {y})"
-                            );
-                        }
-                    }
-                }
-            }
+            crate::render::wheel::assert_plain_pixels_are_whole(
+                width,
+                height,
+                |x, y| near_an_edge(&s, x, y, stripes),
+                |x, y| s.stripe_at(x, y, stripes),
+            );
         }
     }
 

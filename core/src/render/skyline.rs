@@ -9,7 +9,7 @@
 //! percentiles of the stripes' lightness, so a single flash or white logo
 //! cannot flatten the rest; stripes beyond it are at the floor or the top.
 
-use super::wheel::{corners_differ, count_f64, paint, slice_of};
+use super::wheel::{count_f64, paint, slice_of};
 use super::{Error, Image};
 use crate::colour::Srgb8;
 
@@ -86,25 +86,136 @@ fn percentile(sorted: &[f64], share: f64) -> f64 {
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
 pub fn skyline(colours: &[Srgb8], width: u32, height: u32, mirrored: bool) -> Result<Image, Error> {
-    let bars = Heights::new(colours).bars;
-    let (canvas_width, canvas_height) = (f64::from(width), f64::from(height));
-    let stripe_at = |x: f64, y: f64| {
-        let stripe = slice_of((x / canvas_width).clamp(0.0_f64, 1.0_f64), bars.len());
-        let bar = bars.get(stripe).copied().unwrap_or(1.0_f64) * canvas_height;
-        let inside = if mirrored {
-            (y - canvas_height / 2.0_f64).abs() <= bar / 2.0_f64
-        } else {
-            y >= canvas_height - bar
-        };
-        inside.then_some(stripe)
-    };
+    let skyline = Skyline::new(Heights::new(colours).bars, width, height, mirrored);
     paint(
         colours,
         width,
         height,
-        |x, y| corners_differ(x, y, stripe_at),
-        stripe_at,
+        |x, y| skyline.near_an_edge(x, y),
+        |x, y| skyline.stripe_at(x, y),
     )
+}
+
+/// The tallest of any run of neighbouring bars, found at once: for each
+/// power of two, the tallest of every run that long (a sparse table). Lets a
+/// pixel spanning many thin bars or rays know whether any reaches into it.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct Tallest {
+    /// `levels[k][i]`: the tallest of the 2^k bars from bar `i`.
+    levels: Vec<Vec<f64>>,
+}
+
+impl Tallest {
+    pub(super) fn new(bars: &[f64]) -> Self {
+        let mut levels = vec![bars.to_vec()];
+        let mut length = 1_usize;
+        while length * 2 <= bars.len() {
+            let Some(previous) = levels.last() else {
+                break;
+            };
+            let next = previous
+                .iter()
+                .zip(previous.get(length..).unwrap_or_default())
+                .map(|(a, b)| a.max(*b))
+                .collect();
+            levels.push(next);
+            length *= 2;
+        }
+        Self { levels }
+    }
+
+    /// The tallest of bars `first` to `last`, both included; 1, the most
+    /// any bar can be, for a run outside the bars.
+    pub(super) fn of(&self, first: usize, last: usize) -> f64 {
+        let count = last.saturating_sub(first) + 1;
+        let level = usize::try_from(count.ilog2()).unwrap_or(0);
+        let run = |start: usize| {
+            self.levels
+                .get(level)
+                .and_then(|row| row.get(start))
+                .copied()
+        };
+        match (run(first), run(last + 1 - (1 << level))) {
+            (Some(a), Some(b)) => a.max(b),
+            _ => 1.0_f64,
+        }
+    }
+}
+
+/// Where a skyline's bars stand on a canvas, in pixels.
+#[derive(Debug, Clone, PartialEq)]
+struct Skyline {
+    /// Each stripe's bar, as a share of the full height.
+    bars: Vec<f64>,
+    /// The tallest of any run of bars.
+    tallest: Tallest,
+    /// The canvas's width.
+    width: f64,
+    /// The canvas's height.
+    height: f64,
+    /// Whether the bars are centred on the middle line (a waveform).
+    mirrored: bool,
+}
+
+impl Skyline {
+    fn new(bars: Vec<f64>, width: u32, height: u32, mirrored: bool) -> Self {
+        Self {
+            tallest: Tallest::new(&bars),
+            bars,
+            width: f64::from(width),
+            height: f64::from(height),
+            mirrored,
+        }
+    }
+
+    /// The stripe at `x`, as [`Skyline::stripe_at`] finds it.
+    fn stripe_across(&self, x: f64) -> usize {
+        slice_of((x / self.width).clamp(0.0_f64, 1.0_f64), self.bars.len())
+    }
+
+    /// The stripe at the point (`x`, `y`), or `None` above (or around) the
+    /// bars.
+    fn stripe_at(&self, x: f64, y: f64) -> Option<usize> {
+        let stripe = self.stripe_across(x);
+        let bar = self.bars.get(stripe).copied().unwrap_or(1.0_f64) * self.height;
+        let inside = if self.mirrored {
+            (y - self.height / 2.0_f64).abs() <= bar / 2.0_f64
+        } else {
+            y >= self.height - bar
+        };
+        inside.then_some(stripe)
+    }
+
+    /// True when the pixel centred at (`x`, `y`) may hold more than one
+    /// stripe or a bar's edge, so it is sampled finely. Never false for a
+    /// pixel a bar partly covers, however thin the bars: only a pixel no bar
+    /// reaches, or one wholly inside a single bar, is plain.
+    fn near_an_edge(&self, x: f64, y: f64) -> bool {
+        // Rounding must not hide an edge on the pixel's border; the canvas's
+        // own edges are not edges inside it.
+        let slack = 1e-9_f64;
+        let first = self.stripe_across(x - 0.5_f64 - slack);
+        let last = self.stripe_across(x + 0.5_f64 + slack);
+        let top = (y - 0.5_f64 - slack).max(0.0_f64);
+        let bottom = (y + 0.5_f64 + slack).min(self.height);
+        // The bar, as a share of the height, needed to reach the pixel's
+        // nearest and farthest points.
+        let (reach_any, cover_all) = if self.mirrored {
+            let middle = self.height / 2.0_f64;
+            let nearest = (top - middle).max(middle - bottom).max(0.0_f64);
+            let farthest = (top - middle).abs().max((bottom - middle).abs());
+            (
+                2.0_f64 * nearest / self.height,
+                2.0_f64 * farthest / self.height,
+            )
+        } else {
+            (1.0_f64 - bottom / self.height, 1.0_f64 - top / self.height)
+        };
+        if self.tallest.of(first, last) < reach_any {
+            return false;
+        }
+        first != last || self.bars.get(first).is_none_or(|&bar| bar < cover_all)
+    }
 }
 
 #[cfg(test)]
@@ -237,6 +348,65 @@ mod tests {
         assert_eq!(image.pixel(5, 50), Some(RED));
         let half = image.alpha(5, 50).unwrap();
         assert!((100..160).contains(&half), "{half}");
+    }
+
+    /// `count` stripes whose lightness jumps about, so neighbouring bars
+    /// differ a lot.
+    fn jumpy(count: u32) -> Vec<Srgb8> {
+        (0..count)
+            .map(|i| {
+                let grey = u8::try_from(i * 97 % 256).unwrap();
+                Srgb8::new(grey, grey, grey)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_pixel_a_bar_reaches_is_left_plain() {
+        // More stripes than pixels across: bars thinner than a pixel.
+        for (width, height, stripes) in [
+            (1, 1, 5),
+            (7, 9, 3),
+            (10, 40, 64),
+            (13, 30, 200),
+            (40, 25, 1000),
+        ] {
+            for mirrored in [false, true] {
+                let skyline =
+                    Skyline::new(Heights::new(&jumpy(stripes)).bars, width, height, mirrored);
+                crate::render::wheel::assert_plain_pixels_are_whole(
+                    width,
+                    height,
+                    |x, y| skyline.near_an_edge(x, y),
+                    |x, y| skyline.stripe_at(x, y),
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_tallest_of_any_run_is_found() {
+        let bars: Vec<f64> = (0..37_u32).map(|i| f64::from(i * 53 % 41) / 40.0).collect();
+        let tallest = Tallest::new(&bars);
+        for first in 0..bars.len() {
+            for last in first..bars.len() {
+                let expected = bars[first..=last].iter().copied().fold(0.0, f64::max);
+                assert_eq!(tallest.of(first, last), expected, "{first}..={last}");
+            }
+        }
+        // Outside the bars: the most a bar can be.
+        assert_eq!(tallest.of(30, 40), 1.0);
+        assert_eq!(Tallest::new(&[]).of(0, 0), 1.0);
+    }
+
+    #[test]
+    fn a_tall_bar_between_the_probes_still_shows() {
+        // Four bars in one pixel, the tall white one second: the pixel's
+        // centre and corners all miss it at the top, yet it covers a
+        // quarter of the pixel.
+        let image = skyline(&[BLACK, WHITE, BLACK, BLACK], 1, 10, false).unwrap();
+        assert_eq!(image.pixel(0, 0), Some(WHITE));
+        assert_eq!(image.alpha(0, 0), Some(64));
     }
 
     #[test]

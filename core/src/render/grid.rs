@@ -3,7 +3,7 @@
 //! number of rows shows how long the film is; the last row ends where the
 //! film does.
 
-use super::wheel::{corners_differ, paint, slice_of};
+use super::wheel::{paint, slice_of};
 use super::{Error, Image};
 use crate::colour::Srgb8;
 
@@ -80,6 +80,38 @@ impl Grid {
         self.share_at(x, y).map(|share| slice_of(share, stripes))
     }
 
+    /// True when the pixel centred at (`x`, `y`) may hold more than one
+    /// stripe or an edge of a row, so it is sampled finely. Never false for
+    /// a pixel that is partly on a row and partly off it, or across two
+    /// stripes, however thin the rows: only a pixel wholly in one gap, or
+    /// wholly in one row within one stripe, is plain.
+    fn near_an_edge(&self, x: f64, y: f64, stripes: usize) -> bool {
+        // Rounding must not hide an edge on the pixel's border.
+        let slack = 1e-9_f64;
+        let (left, right) = (x - 0.5_f64 - slack, x + 0.5_f64 + slack);
+        // Where a position down the rows falls: the row, and whether on it
+        // or in the gap below it. The canvas's top and bottom edges are the
+        // first row's top and the last row's bottom, not edges inside it.
+        let last_bottom = f64::from(self.rows) - GAP;
+        let piece = |y: f64| {
+            let position = (y / self.pitch).clamp(0.0_f64, last_bottom);
+            let row = position.floor();
+            (row, position - row <= 1.0_f64 - GAP)
+        };
+        let top = piece(y - 0.5_f64 - slack);
+        if top != piece(y + 0.5_f64 + slack) {
+            return true;
+        }
+        let (row, on_row) = top;
+        // Across one row the share only grows with x, so the pixel's left
+        // and right edges tell whether it stays in one stripe.
+        let y = (row + (1.0_f64 - GAP) / 2.0_f64) * self.pitch;
+        on_row
+            && row < f64::from(self.rows)
+            && self.stripe_at(left.max(0.0_f64), y, stripes)
+                != self.stripe_at(right.min(self.width - slack), y, stripes)
+    }
+
     /// The top of row `row`.
     pub fn row_top(&self, row: u32) -> f64 {
         f64::from(row) * self.pitch
@@ -123,13 +155,12 @@ pub fn grid(
     row_seconds: u32,
 ) -> Result<Image, Error> {
     let grid = Grid::new(width, height, row_seconds, duration_ms);
-    let stripe_at = |x, y| grid.stripe_at(x, y, colours.len());
     paint(
         colours,
         width,
         height,
-        |x, y| corners_differ(x, y, stripe_at),
-        stripe_at,
+        |x, y| grid.near_an_edge(x, y, colours.len()),
+        |x, y| grid.stripe_at(x, y, colours.len()),
     )
 }
 
@@ -267,6 +298,51 @@ mod tests {
         let wider = grid(&[RED, BLUE], 3_500, 101, 78, 1).unwrap();
         let [r, _, b, a] = rgba(&wider, 75, 25);
         assert!(r > 0 && b > 0 && a == 255, "{r} {b} {a}");
+    }
+
+    #[test]
+    fn no_pixel_a_row_reaches_is_left_plain() {
+        // Wherever a pixel is not sampled finely, a fine grid of points in
+        // it all fall where its centre does: on one stripe, or off the rows.
+        // Rows thinner than a pixel, and borders on pixel edges, included.
+        for (width, height, row_seconds, duration_ms, stripes) in [
+            (1, 1, 1, 1_000, 1),
+            (7, 5, 1, 3_500, 2),
+            (100, 78, 1, 3_500, 2),
+            (101, 78, 1, 3_500, 7),
+            (64, 27, 1, 54_000, 300),
+            (40, 30, 1, 2_160_000, 1000),
+            (33, 17, 300, 7_260_000, 5),
+        ] {
+            let g = Grid::new(width, height, row_seconds, duration_ms);
+            crate::render::wheel::assert_plain_pixels_are_whole(
+                width,
+                height,
+                |x, y| g.near_an_edge(x, y, stripes),
+                |x, y| g.stripe_at(x, y, stripes),
+            );
+        }
+    }
+
+    #[test]
+    fn rows_thinner_than_a_pixel_still_show() {
+        // A 36-minute film in 1-second rows on 1920 × 1080: 2160 rows half a
+        // pixel apart. At pixel (100, 1) the centre and corners are all in
+        // gaps, yet rows cross it.
+        let g = Grid::new(1920, 1080, 1, 2_160_000);
+        assert!(g.share_at(100.5, 1.5).is_none());
+        assert!(g.near_an_edge(100.5, 1.5, 1));
+        let image = grid(&[RED], 2_160_000, 1920, 1080, 1).unwrap();
+        for y in 0..1080 {
+            let alpha = image.alpha(100, y).unwrap();
+            assert!(alpha > 0, "row {y}: {alpha}");
+        }
+        // A pixel wholly inside a row, or wholly in a gap, stays plain.
+        let g = Grid::new(100, 78, 1, 3_500);
+        assert!(!g.near_an_edge(10.5, 5.5, 2));
+        assert!(!g.near_an_edge(10.5, 0.5, 2));
+        assert!(!g.near_an_edge(10.5, 77.5, 2));
+        assert!(g.near_an_edge(10.5, 18.5, 2));
     }
 
     #[test]

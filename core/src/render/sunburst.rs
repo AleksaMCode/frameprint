@@ -3,8 +3,8 @@
 //! the wheel's slices, reaching as far as the stripe is light, scaled to the
 //! film as in a skyline (see [`super::Heights`]).
 
-use super::skyline::Heights;
-use super::wheel::{Geometry, corners_differ, paint, slice_of};
+use super::skyline::{Heights, Tallest};
+use super::wheel::{Geometry, paint, slice_of};
 use super::{Error, Image};
 use crate::colour::Srgb8;
 
@@ -25,21 +25,100 @@ pub const DEFAULT_SUNBURST_HOLE: u8 = 20;
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
 pub fn sunburst(colours: &[Srgb8], width: u32, height: u32, hole: u8) -> Result<Image, Error> {
-    let geometry = Geometry::new(width, height, hole);
-    let bars = Heights::new(colours).bars;
-    let stripe_at = |x: f64, y: f64| {
-        let (radius, turn) = geometry.polar(x, y);
-        let stripe = slice_of(turn, bars.len());
-        let reach = geometry.reach(bars.get(stripe).copied().unwrap_or(1.0_f64));
-        (radius >= geometry.inner && radius <= reach).then_some(stripe)
-    };
+    let sunburst = Sunburst::new(
+        Geometry::new(width, height, hole),
+        Heights::new(colours).bars,
+    );
     paint(
         colours,
         width,
         height,
-        |x, y| corners_differ(x, y, stripe_at),
-        stripe_at,
+        |x, y| sunburst.near_an_edge(x, y),
+        |x, y| sunburst.stripe_at(x, y),
     )
+}
+
+/// Where a sunburst's rays lie on a canvas.
+#[derive(Debug, Clone, PartialEq)]
+struct Sunburst {
+    /// The wheel the rays fill.
+    geometry: Geometry,
+    /// Each ray's height, as a share of the way from the hole to the rim.
+    bars: Vec<f64>,
+    /// The tallest of any run of rays.
+    tallest: Tallest,
+}
+
+impl Sunburst {
+    fn new(geometry: Geometry, bars: Vec<f64>) -> Self {
+        Self {
+            geometry,
+            tallest: Tallest::new(&bars),
+            bars,
+        }
+    }
+
+    /// The stripe at the point (`x`, `y`), or `None` off the rays.
+    fn stripe_at(&self, x: f64, y: f64) -> Option<usize> {
+        let (radius, turn) = self.geometry.polar(x, y);
+        let stripe = slice_of(turn, self.bars.len());
+        let reach = self
+            .geometry
+            .reach(self.bars.get(stripe).copied().unwrap_or(1.0_f64));
+        (radius >= self.geometry.inner && radius <= reach).then_some(stripe)
+    }
+
+    /// True when the pixel centred at (`x`, `y`) may hold more than one
+    /// stripe or a ray's edge, so it is sampled finely. Never false for a
+    /// pixel a ray partly covers, however thin the rays: the pixel is
+    /// bounded by its nearest and farthest radius and its smallest and
+    /// largest angle, and only where no ray in that angle reaches it, or one
+    /// ray covers all of it, is it plain.
+    fn near_an_edge(&self, x: f64, y: f64) -> bool {
+        let slack = 1e-9_f64;
+        let (left, right) = (x - 0.5_f64, x + 0.5_f64);
+        let (top, bottom) = (y - 0.5_f64, y + 0.5_f64);
+        let geometry = &self.geometry;
+        let (centre_x, centre_y) = (geometry.centre_x, geometry.centre_y);
+        // A pixel holding the centre, or reaching the line from it to 12
+        // o'clock (where the last ray meets the first and the angle wraps
+        // from a whole turn to 0), is always sampled: a column at most.
+        if left <= centre_x && centre_x <= right && top <= centre_y {
+            return true;
+        }
+        let corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
+            .map(|(x, y)| geometry.polar(x, y));
+        let nearest = geometry
+            .polar(centre_x.clamp(left, right), centre_y.clamp(top, bottom))
+            .0
+            - slack;
+        let farthest = corners
+            .iter()
+            .map(|&(radius, _)| radius)
+            .fold(0.0_f64, f64::max)
+            + slack;
+        let first_angle = corners
+            .iter()
+            .map(|&(_, angle)| angle)
+            .fold(1.0_f64, f64::min);
+        let last_angle = corners
+            .iter()
+            .map(|&(_, angle)| angle)
+            .fold(0.0_f64, f64::max);
+        let stripes = self.bars.len();
+        let first = slice_of((first_angle - slack).max(0.0_f64), stripes);
+        let last = slice_of((last_angle + slack).min(1.0_f64), stripes);
+        // Wholly in the hole, or beyond every ray in its angle: empty.
+        if farthest < geometry.inner || nearest > geometry.reach(self.tallest.of(first, last)) {
+            return false;
+        }
+        first != last
+            || nearest < geometry.inner
+            || self
+                .bars
+                .get(first)
+                .is_none_or(|&bar| farthest > geometry.reach(bar))
+    }
 }
 
 #[cfg(test)]
@@ -55,6 +134,35 @@ mod tests {
     const WHITE: Srgb8 = Srgb8::new(255, 255, 255);
     const RED: Srgb8 = Srgb8::new(255, 0, 0);
     const BLUE: Srgb8 = Srgb8::new(0, 0, 255);
+
+    #[test]
+    fn no_pixel_a_ray_reaches_is_left_plain() {
+        // Many rays: thinner than a pixel towards the middle.
+        for (width, height, hole, stripes) in [
+            (1, 1, 0, 5),
+            (9, 7, 0, 12),
+            (30, 30, 0, 200),
+            (41, 33, 20, 500),
+            (64, 64, 0, 2000),
+        ] {
+            let colours: Vec<Srgb8> = (0..stripes)
+                .map(|i: u32| {
+                    let grey = u8::try_from(i * 97 % 256).unwrap();
+                    Srgb8::new(grey, grey, grey)
+                })
+                .collect();
+            let sunburst = Sunburst::new(
+                Geometry::new(width, height, hole),
+                Heights::new(&colours).bars,
+            );
+            crate::render::wheel::assert_plain_pixels_are_whole(
+                width,
+                height,
+                |x, y| sunburst.near_an_edge(x, y),
+                |x, y| sunburst.stripe_at(x, y),
+            );
+        }
+    }
 
     #[test]
     fn rays_reach_as_far_as_their_stripe_is_light() {
