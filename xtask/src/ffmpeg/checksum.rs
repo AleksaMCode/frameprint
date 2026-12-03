@@ -28,6 +28,34 @@ pub fn save_verified(reader: impl Read, dest: &Path, expected: &str) -> Result<u
     result
 }
 
+/// True when the file at `path` exists and its SHA-256 is `expected` (hex,
+/// any case); false when there is no such file or it differs.
+///
+/// # Errors
+///
+/// When the file is there but cannot be read.
+pub fn file_matches(path: &Path, expected: &str) -> Result<bool> {
+    let mut file = match File::open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(err) => {
+            return Err(err).with_context(|| format!("could not read {}", path.display()));
+        }
+    };
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0_u8; 256 * 1024];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .with_context(|| format!("could not read {}", path.display()))?;
+        let Some(chunk) = buffer.get(..read).filter(|chunk| !chunk.is_empty()) else {
+            break;
+        };
+        hasher.update(chunk);
+    }
+    Ok(hex::encode(hasher.finalize()).eq_ignore_ascii_case(expected))
+}
+
 fn copy_and_hash(mut reader: impl Read, dest: &Path) -> Result<(u64, String)> {
     let file =
         File::create(dest).with_context(|| format!("could not create {}", dest.display()))?;
@@ -126,5 +154,25 @@ mod tests {
         let dest = dir.path().join("no-such-dir").join("out");
         let err = save_verified(Cursor::new(b"hello"), &dest, HELLO).unwrap_err();
         assert!(format!("{err:#}").contains("could not create"), "{err:#}");
+    }
+
+    #[test]
+    fn a_file_matches_only_its_own_checksum() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("file");
+        // No file: no match, and no error.
+        assert!(!file_matches(&path, HELLO).unwrap());
+        std::fs::write(&path, b"hello").unwrap();
+        assert!(file_matches(&path, HELLO).unwrap());
+        assert!(file_matches(&path, &HELLO.to_uppercase()).unwrap());
+        std::fs::write(&path, b"hellO").unwrap();
+        assert!(!file_matches(&path, HELLO).unwrap());
+        // Larger than one buffer.
+        let data = vec![7_u8; 1_000_000];
+        std::fs::write(&path, &data).unwrap();
+        assert!(file_matches(&path, &hex::encode(Sha256::digest(&data))).unwrap());
+        // There but unreadable as a file (a folder): an error, not a miss.
+        let err = file_matches(dir.path(), HELLO).unwrap_err();
+        assert!(format!("{err:#}").contains("could not read"), "{err:#}");
     }
 }

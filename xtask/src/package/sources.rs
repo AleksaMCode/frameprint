@@ -111,17 +111,26 @@ pub fn readme(pins: &Pins) -> String {
 }
 
 /// Downloads the mirror's files for the workspace at `root` with `open`.
-/// Files already there are kept when pinned and still matching.
+/// A pinned file already there and still matching its pin is kept without
+/// asking for it again, so a build that has since gone from its release
+/// page does not stop the run; any other file is downloaded.
 ///
 /// # Errors
 ///
-/// When a download fails or a pinned checksum does not match.
+/// When a download fails, a pinned checksum does not match, or a file
+/// already there cannot be read.
 pub fn run_with(root: &Path, open: &mut Opener<'_>) -> Result<PathBuf> {
     let pins = Pins::load(&under(root, PINS_FILE))?;
     let dest = under(root, &["release", &mirror_tag(&pins)]);
     fs::create_dir_all(&dest).with_context(|| format!("could not create {}", dest.display()))?;
     for download in downloads(&pins)? {
         let path = dest.join(&download.name);
+        if let Some(sha256) = &download.sha256
+            && checksum::file_matches(&path, sha256)?
+        {
+            println!("Keeping {}, which matches its pin", download.name);
+            continue;
+        }
         println!("Downloading {}", download.url);
         let reader = open(&download.url)?.take(MAX_DOWNLOAD_BYTES);
         match &download.sha256 {
@@ -264,6 +273,36 @@ sha256 = "{sha}"
         let sums = fs::read_to_string(dest.join("SHA256SUMS")).unwrap();
         assert_eq!(sums.lines().count(), 4);
         assert!(sums.contains("  README.txt\n"));
+    }
+
+    #[test]
+    fn a_pinned_build_already_there_is_kept_without_asking_for_it() {
+        let root = workspace(b"build");
+        let dest = under(root.path(), &["release", "ffmpeg-n9.1-7-gb19b76de55"]);
+        fs::create_dir_all(&dest).unwrap();
+        let build = dest.join("ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip");
+        fs::write(&build, b"build").unwrap();
+        // The build's page is gone; the source archives are still there.
+        let mut asked = Vec::new();
+        let mut open = |url: &str| -> Result<Box<dyn Read>> {
+            asked.push(url.to_owned());
+            if url.contains("/releases/download/") {
+                bail!("404 for {url}");
+            }
+            Ok(Box::new(Cursor::new(b"source")))
+        };
+        run_with(root.path(), &mut open).unwrap();
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked.iter().all(|url| !url.contains("/releases/download/")));
+        assert_eq!(fs::read(&build).unwrap(), b"build");
+        let sums = fs::read_to_string(dest.join("SHA256SUMS")).unwrap();
+        assert!(sums.contains("  ffmpeg-n9.1-7-gb19b76de55-win64-lgpl-9.1.zip\n"));
+
+        // A changed copy is downloaded again, and then must match.
+        fs::write(&build, b"tampered").unwrap();
+        let mut open = |_: &str| -> Result<Box<dyn Read>> { Ok(Box::new(Cursor::new(b"build"))) };
+        run_with(root.path(), &mut open).unwrap();
+        assert_eq!(fs::read(&build).unwrap(), b"build");
     }
 
     #[test]
