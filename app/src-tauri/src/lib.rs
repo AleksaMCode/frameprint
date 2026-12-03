@@ -53,12 +53,10 @@ async fn render(
 ) -> Result<RenderResult, RenderError> {
     let session = Arc::clone(&session);
     // Decoding takes seconds to minutes, so it runs off the async runtime.
+    // FFmpeg is only looked for once the render is known to be current, so
+    // one cancelled while it waited to start is cancelled, not failed.
     tauri::async_runtime::spawn_blocking(move || {
-        let tools = locate_tools().map_err(|message| {
-            log::error!("render {job} cannot start: {message}");
-            RenderError::Failed(message)
-        })?;
-        session.render(job, &tools, &request, &mut |progress| {
+        session.render_finding_tools(job, locate_tools, &request, &mut |progress| {
             // A closed window stops listening; the render ends anyway.
             let _ = on_progress.send(progress.into());
         })

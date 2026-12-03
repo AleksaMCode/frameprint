@@ -104,10 +104,49 @@ impl Session {
         request: &RenderRequest,
         progress: &mut dyn FnMut(Progress),
     ) -> Result<RenderResult, RenderError> {
-        if !self.jobs.is_current(job) {
+        self.admit(job)?;
+        self.run(job, tools, request, progress)
+    }
+
+    /// As [`Session::render`], with the FFmpeg tools found by `locate` once
+    /// the render is known to be current: a render replaced before it starts
+    /// is cancelled, not failed for want of FFmpeg, and never looks for it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::render`]; [`RenderError::Failed`] with `locate`'s
+    /// message when the tools cannot be found.
+    pub fn render_finding_tools(
+        &self,
+        job: u64,
+        locate: impl FnOnce() -> Result<Tools, String>,
+        request: &RenderRequest,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<RenderResult, RenderError> {
+        self.admit(job)?;
+        let tools = locate().map_err(|message| failed(job, message))?;
+        self.run(job, &tools, request, progress)
+    }
+
+    /// [`RenderError::Cancelled`] when render `job` was replaced before it
+    /// started.
+    fn admit(&self, job: u64) -> Result<(), RenderError> {
+        if self.jobs.is_current(job) {
+            Ok(())
+        } else {
             log::info!("render {job} was replaced before it started");
-            return Err(RenderError::Cancelled);
+            Err(RenderError::Cancelled)
         }
+    }
+
+    /// The work of [`Session::render`] once the render is admitted.
+    fn run(
+        &self,
+        job: u64,
+        tools: &Tools,
+        request: &RenderRequest,
+        progress: &mut dyn FnMut(Progress),
+    ) -> Result<RenderResult, RenderError> {
         log::debug!("render {job} started");
         let options = request.options().map_err(|message| failed(job, message))?;
         let mut throttle = Throttle::default();
@@ -319,6 +358,49 @@ mod tests {
         // The newest one runs (and fails, for want of FFmpeg).
         assert!(matches!(
             session.render(newer, &tools, &request("film.mkv"), &mut |_| {}),
+            Err(RenderError::Failed(_))
+        ));
+    }
+
+    #[test]
+    fn a_render_looks_for_ffmpeg_only_once_it_is_current() {
+        let session = Session::default();
+        let looked = std::cell::Cell::new(0_u32);
+        let missing = || {
+            looked.set(looked.get() + 1_u32);
+            Err("ffmpeg was not found".to_owned())
+        };
+        // Cancelled while it waited to start: cancelled, not failed, and
+        // FFmpeg is never looked for.
+        let cancelled = session.begin();
+        session.cancel();
+        assert_eq!(
+            session.render_finding_tools(cancelled, missing, &request("film.mkv"), &mut |_| {}),
+            Err(RenderError::Cancelled)
+        );
+        let replaced = session.begin();
+        let current = session.begin();
+        assert_eq!(
+            session.render_finding_tools(replaced, missing, &request("film.mkv"), &mut |_| {}),
+            Err(RenderError::Cancelled)
+        );
+        assert_eq!(looked.get(), 0_u32);
+        // The current one still fails for want of FFmpeg, with its message.
+        assert_eq!(
+            session.render_finding_tools(current, missing, &request("film.mkv"), &mut |_| {}),
+            Err(RenderError::Failed("ffmpeg was not found".to_owned()))
+        );
+        assert_eq!(looked.get(), 1_u32);
+        // Found tools are used as by `render`: here they fail to run.
+        let dir = tempfile::TempDir::new().unwrap();
+        let found = session.begin();
+        assert!(matches!(
+            session.render_finding_tools(
+                found,
+                || Ok(missing_tools(dir.path())),
+                &request("film.mkv"),
+                &mut |_| {}
+            ),
             Err(RenderError::Failed(_))
         ));
     }
