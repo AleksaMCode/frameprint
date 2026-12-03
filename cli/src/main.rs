@@ -32,9 +32,10 @@ struct Args {
     #[arg(short, long, value_name = "FILE", required = true)]
     output: Vec<PathBuf>,
 
-    /// How the stripes are arranged: side by side (strip), or as slices of a
-    /// circle, clockwise from 12 o'clock (wheel).
-    #[arg(long, default_value_t = Layout::Strip, value_name = "strip|wheel")]
+    /// How the stripes are arranged: side by side (strip), as slices of a
+    /// circle, clockwise from 12 o'clock (wheel), or as rings of equal width
+    /// from the centre outward, like a tree's (rings).
+    #[arg(long, default_value_t = Layout::Strip, value_name = "strip|wheel|rings")]
     layout: Layout,
 
     /// Size of the hole in the middle of a wheel, as a percentage of its
@@ -46,12 +47,12 @@ struct Args {
         long,
         value_name = "PRESET|WxH",
         conflicts_with_all = ["width", "height"],
-        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT; a wheel is centred, as large as fits [default: hd, or 1080x1080 for a wheel]"
+        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT; a wheel or rings are centred, as large as fits [default: hd, or 1080x1080 for a wheel or rings]"
     )]
     size: Option<Size>,
 
     /// Image width in pixels, instead of --size [default: 1920, or 1080 for
-    /// a wheel]
+    /// a wheel or rings]
     #[arg(long, value_parser = side())]
     width: Option<u32>,
 
@@ -60,7 +61,8 @@ struct Args {
     height: Option<u32>,
 
     /// Number of stripes, each one slice of time; they are stretched or
-    /// sampled to fit the width [default: the image width]
+    /// sampled to fit the width [default: the image width, or one stripe
+    /// per pixel of radius for rings]
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..=i64::from(barcode::MAX_STRIPES)))]
     stripes: Option<u32>,
 
@@ -121,8 +123,8 @@ struct Args {
     verbose: u8,
 }
 
-/// Default side of a wheel's square image.
-const WHEEL_SIDE: u32 = 1080;
+/// Default side of the square image of a wheel or rings.
+const ROUND_SIDE: u32 = 1080;
 
 /// Accepted image sides: 1 to the renderer's limit.
 fn side() -> clap::builder::RangedI64ValueParser<u32> {
@@ -168,7 +170,7 @@ fn parse_args(
             ));
         }
     }
-    if parsed.hole.is_some() && parsed.layout == Layout::Strip {
+    if parsed.hole.is_some() && !matches!(parsed.layout, Layout::Wheel { .. }) {
         return Err(Args::command().error(
             ErrorKind::ArgumentConflict,
             "--hole only applies to --layout wheel",
@@ -203,12 +205,13 @@ fn long_version() -> String {
 
 impl Args {
     /// The image size: --size, or --width and --height (each defaulting to
-    /// HD, or to a 1080-pixel square for a wheel), with --dpi overriding the
-    /// preset's print resolution.
+    /// HD, or to a 1080-pixel square for a wheel or rings), with --dpi
+    /// overriding the preset's print resolution.
     fn image_size(&self) -> Size {
-        let (width, height) = match self.layout {
-            Layout::Strip => (Size::HD.width, Size::HD.height),
-            Layout::Wheel { .. } => (WHEEL_SIDE, WHEEL_SIDE),
+        let (width, height) = if self.layout.is_round() {
+            (ROUND_SIDE, ROUND_SIDE)
+        } else {
+            (Size::HD.width, Size::HD.height)
         };
         let size = self.size.unwrap_or(Size {
             width: self.width.unwrap_or(width),
@@ -224,16 +227,22 @@ impl Args {
     /// The layout, with the wheel's hole from --hole.
     fn layout(&self) -> Layout {
         match self.layout {
-            Layout::Strip => Layout::Strip,
             Layout::Wheel { .. } => Layout::Wheel {
                 hole: self.hole.unwrap_or(0),
             },
+            layout => layout,
         }
     }
 
-    /// Number of stripes: --stripes, or one per pixel of width.
+    /// Number of stripes: --stripes, or one per pixel of width; for rings,
+    /// one per pixel of radius (half the shorter side), as thinner rings
+    /// would only blend together.
     fn stripe_count(&self) -> u32 {
-        self.stripes.unwrap_or(self.image_size().width)
+        let size = self.image_size();
+        self.stripes.unwrap_or(match self.layout {
+            Layout::Rings => (size.width.min(size.height) / 2).max(1),
+            _ => size.width,
+        })
     }
 
     /// The dominant-colour settings, with defaults for options not given.
@@ -358,9 +367,9 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
         .dpi
         .map_or_else(String::new, |dpi| format!(", {dpi} DPI"));
     let quick = if args.quick { ", quick preview" } else { "" };
-    let wheel = match layout {
-        Layout::Strip => "",
-        Layout::Wheel { .. } => "wheel, ",
+    let shape = match layout {
+        Layout::Strip => String::new(),
+        round => format!("{round}, "),
     };
     let outputs: Vec<String> = args
         .output
@@ -368,7 +377,7 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
         .map(|path| path.display().to_string())
         .collect();
     Ok(format!(
-        "Wrote {} ({wheel}{}x{}{dpi}, {} stripes, {crop}{quick})",
+        "Wrote {} ({shape}{}x{}{dpi}, {} stripes, {crop}{quick})",
         outputs.join(", "),
         size.width,
         size.height,
@@ -693,6 +702,38 @@ mod tests {
         );
         let err = parse(&["film.mkv", "-o", "out.png", "--layout", "spiral"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn rings_default_to_a_square_with_one_ring_per_pixel_of_radius() {
+        let rings = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", "rings"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = rings(&[]).unwrap();
+        assert_eq!(args.layout(), Layout::Rings);
+        assert_eq!(
+            args.image_size(),
+            Size {
+                width: 1080,
+                height: 1080,
+                dpi: None
+            }
+        );
+        assert_eq!(args.stripe_count(), 540);
+        // Half the shorter side, whichever it is.
+        assert_eq!(rings(&["--size", "hd"]).unwrap().stripe_count(), 540);
+        assert_eq!(rings(&["--size", "a3"]).unwrap().stripe_count(), 1754);
+        assert_eq!(rings(&["--size", "1x1"]).unwrap().stripe_count(), 1);
+        assert_eq!(rings(&["--stripes", "2000"]).unwrap().stripe_count(), 2000);
+        // Rings have no hole.
+        let err = rings(&["--hole", "20"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+        assert!(
+            err.to_string().contains("only applies to --layout wheel"),
+            "{err}"
+        );
     }
 
     #[test]

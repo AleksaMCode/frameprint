@@ -236,6 +236,15 @@ describe("the main window", () => {
     expect(pixelAt(0, 0)[3]).toBe(0);
     expect(pixelAt(0.5, 0.25)[3]).toBe(255);
 
+    // Rings: square, no hole, the first stripe in the middle and the last
+    // outside it.
+    await page.getByText("Rings", { exact: true }).click();
+    await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
+    expect(shape()).toBe(1);
+    await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.5, 0.1)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0, 0)[3]).toBe(0);
+
     await page.getByText("Strip", { exact: true }).click();
     await page.getByRole("combobox", { name: "Size" }).selectOptions("a3");
     await expect.poll(shape).toBe(1.41);
@@ -383,8 +392,12 @@ describe("the main window", () => {
     await expect.poll(() => backend.renders.length).toBe(2);
     backend.latest.finish(["#ff0000", "#0000ff"]);
     backend.savePath = "C:\\out\\barcode.svg";
+    await page.getByText("Rings", { exact: true }).click();
     await page.getByRole("button", { name: "SVG" }).click();
     await expect.element(page.getByText("Saved barcode.svg", { exact: true })).toBeVisible();
+    expect(backend.sent("save").at(-1)).toEqual({
+      request: { path: "C:\\out\\barcode.svg", layout: "rings", hole: 20, size: "1080x1080" },
+    });
   });
 
   it("reports a save correctly when another video is chosen while it is saving", async () => {
@@ -476,6 +489,10 @@ describe("the main window", () => {
     await expect.element(page.getByLabelText(/Hole/)).toBeVisible();
     expect(ringed("Wheel")).toBe(true);
     expect(ringed("Strip")).toBe(false);
+    await userEvent.keyboard("{ArrowRight}");
+    await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
+    expect(ringed("Rings")).toBe(true);
+    expect(ringed("Wheel")).toBe(false);
 
     // A mouse click chooses without a ring.
     await page.getByText("Strip", { exact: true }).click();

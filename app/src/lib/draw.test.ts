@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { parseHex, runs, stripeForColumn, wheelPieces, type Piece } from "./draw";
+import { parseHex, ringDiscs, runs, stripeForColumn, wheelPieces, type Piece } from "./draw";
 
 const RED = "#ff0000";
 const GREEN = "#00ff00";
@@ -86,6 +86,32 @@ describe("wheelPieces", () => {
 
   it("draws a single colour as one piece reaching all the way round", () => {
     expect(wheelPieces([RED, RED])).toEqual([{ start: 0, end: 1.5, colour: RED }]);
+  });
+});
+
+describe("ringDiscs", () => {
+  it("matches the SVG discs for known rings", () => {
+    expect(ringDiscs([RED, GREEN, GREEN, BLUE])).toEqual([
+      { radius: 1, colour: BLUE },
+      { radius: 0.75, colour: GREEN },
+      { radius: 0.25, colour: RED },
+    ]);
+    expect(ringDiscs([RED, RED])).toEqual([{ radius: 1, colour: RED }]);
+    expect(ringDiscs([])).toEqual([]);
+  });
+
+  it("shows every stripe exactly over its own ring, from the centre out", () => {
+    for (const colours of sequences) {
+      const discs = ringDiscs(colours);
+      const samples = colours.length * 40;
+      for (let j = 0; j < samples; j += 1) {
+        const radius = (j + 0.5) / samples;
+        const seen = discs.toReversed().find((disc) => radius < disc.radius)?.colour;
+        expect(seen, `${colours.join()} at ${radius}`).toBe(
+          colours[Math.floor((j * colours.length) / samples)],
+        );
+      }
+    }
   });
 });
 

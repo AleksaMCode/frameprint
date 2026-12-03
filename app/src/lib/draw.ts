@@ -1,6 +1,7 @@
 // Drawing a barcode preview on a canvas, matching the saved PNG and SVG:
 // strip column x shows stripe floor(x × n / width); wheel slice i covers
-// i / n to (i + 1) / n of a turn, clockwise from 12 o'clock.
+// i / n to (i + 1) / n of a turn, clockwise from 12 o'clock; ring i covers
+// i / n to (i + 1) / n of the radius, from the centre outward.
 
 /** A run of equal neighbouring stripes. */
 export interface Run {
@@ -16,7 +17,7 @@ export interface Piece {
   colour: string;
 }
 
-export type Layout = "strip" | "wheel";
+export type Layout = "strip" | "wheel" | "rings";
 
 /** Equal neighbouring colours merged into runs. */
 export function runs(colours: readonly string[]): Run[] {
@@ -60,6 +61,19 @@ export function wheelPieces(colours: readonly string[]): Piece[] {
     pieces.push({ start: 0, end: first.length / n, colour: first.colour });
   }
   return pieces;
+}
+
+/**
+ * The discs to paint for rings, in order: each run of equal colours is a
+ * disc out to its outer edge (a fraction of the radius), outermost first,
+ * so every ring is what shows of its disc and its anti-aliased border sits
+ * on the solid disc outside it.
+ */
+export function ringDiscs(colours: readonly string[]): { radius: number; colour: string }[] {
+  const n = colours.length;
+  return runs(colours)
+    .reverse()
+    .map((run) => ({ radius: (run.first + run.length) / n, colour: run.colour }));
 }
 
 /** Converts `#rrggbb` to RGB bytes. */
@@ -119,6 +133,22 @@ export function drawWheel(
   }
 }
 
+/**
+ * Draws `colours` as rings of equal width centred on the canvas, as large
+ * as fits, the first stripe in the middle. The rest stays transparent.
+ */
+export function drawRings(context: CanvasRenderingContext2D, colours: readonly string[]): void {
+  const { width, height } = context.canvas;
+  context.clearRect(0, 0, width, height);
+  const outer = Math.min(width, height) / 2;
+  for (const disc of ringDiscs(colours)) {
+    context.beginPath();
+    context.arc(width / 2, height / 2, outer * disc.radius, 0, 2 * Math.PI);
+    context.fillStyle = disc.colour;
+    context.fill();
+  }
+}
+
 /** Draws `colours` in `layout`. */
 export function draw(
   context: CanvasRenderingContext2D,
@@ -126,9 +156,15 @@ export function draw(
   layout: Layout,
   hole: number,
 ): void {
-  if (layout === "wheel") {
-    drawWheel(context, colours, hole);
-  } else {
-    drawStrip(context, colours);
+  switch (layout) {
+    case "wheel":
+      drawWheel(context, colours, hole);
+      break;
+    case "rings":
+      drawRings(context, colours);
+      break;
+    case "strip":
+      drawStrip(context, colours);
+      break;
   }
 }

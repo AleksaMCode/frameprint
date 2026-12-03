@@ -76,7 +76,7 @@
     error: (message) => (error = message),
   });
 
-  const ratio = $derived(layout === "wheel" ? 1 : (RATIOS[size] ?? 16 / 9));
+  const ratio = $derived(layout === "strip" ? (RATIOS[size] ?? 16 / 9) : 1);
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
 
   // Re-render when the video or a setting that changes the colours changes
@@ -295,6 +295,9 @@
         </label>
         <label class:checked={layout === "wheel"}>
           <input type="radio" value="wheel" bind:group={layout} />Wheel
+        </label>
+        <label class:checked={layout === "rings"}>
+          <input type="radio" value="rings" bind:group={layout} />Rings
         </label>
       </div>
       {#if layout === "wheel"}

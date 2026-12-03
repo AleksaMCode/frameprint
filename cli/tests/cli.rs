@@ -165,7 +165,7 @@ fn help_flag_prints_usage() {
     let text = stdout(&output);
     assert!(text.contains("Usage: frameprint-cli"), "{text}");
     assert!(text.contains("--output <FILE>"), "{text}");
-    assert!(text.contains("--layout <strip|wheel>"), "{text}");
+    assert!(text.contains("--layout <strip|wheel|rings>"), "{text}");
 }
 
 #[test]
@@ -967,6 +967,69 @@ fn test_pattern_wheel_and_json_match_golden_files() {
     assert_golden("testsrc2-wheel-64x48.png", &files[0]);
     assert_golden("testsrc2-wheel-64x48.svg", &files[1]);
     assert_golden("testsrc2-50.json", &files[2]);
+}
+
+#[test]
+fn rings_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "rings.mkv");
+    let (output, files) = tools.outputs(
+        &clip,
+        &["rings.png", "rings.svg"],
+        &["--layout", "rings", "--size", "24x24", "--crop", "off"],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (24, 24));
+    let at = |x: usize, y: usize| pixels[y * 24 + x];
+    // The first second (red) in the middle, the last (blue) outside it,
+    // clear corners.
+    assert_eq!(at(12, 12), [255, 0, 0, 255]);
+    assert_eq!(at(12, 8), [255, 0, 0, 255]);
+    assert_eq!(at(12, 2), [0, 0, 255, 255]);
+    assert_eq!(at(21, 12), [0, 0, 255, 255]);
+    assert_eq!(at(0, 0), [0, 0, 0, 0]);
+    assert_eq!(at(23, 23), [0, 0, 0, 0]);
+    assert_golden("red-blue-rings-24.png", &files[0]);
+
+    // One ring per pixel of radius by default: 12 stripes, so two discs,
+    // blue drawn first and red on top.
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    let circles: Vec<&str> = svg.lines().filter(|l| l.starts_with("<circle ")).collect();
+    assert_eq!(
+        circles,
+        [
+            "<circle cx=\"12\" cy=\"12\" r=\"12\" fill=\"#0000ff\"/>",
+            "<circle cx=\"12\" cy=\"12\" r=\"6\" fill=\"#ff0000\"/>",
+        ]
+    );
+    assert!(
+        svg.contains("12 stripes in rings from the centre outward"),
+        "{svg}"
+    );
+    assert_golden("red-blue-rings-24.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(rings, 24x24, 12 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn test_pattern_rings_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // More rings than pixels of radius, so thin rings are mixed.
+    let clip = test_pattern(&tools);
+    let (_, files) = tools.outputs(
+        &clip,
+        &["pattern.png", "pattern.svg"],
+        &["--layout", "rings", "--size", "64x48", "--stripes", "50"],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (64, 48));
+    assert_eq!(pixels[24 * 64 + 32][3], 255);
+    assert_eq!(pixels[0], [0, 0, 0, 0]);
+    assert_golden("testsrc2-rings-64x48.png", &files[0]);
+    assert_golden("testsrc2-rings-64x48.svg", &files[1]);
 }
 
 #[test]

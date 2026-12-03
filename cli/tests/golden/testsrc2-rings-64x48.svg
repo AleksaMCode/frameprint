@@ -1,0 +1,38 @@
+<!-- Made with frameprint 0.1.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="64" height="48" viewBox="0 0 64 48">
+<title>testsrc-dominant</title>
+<desc>A movie barcode of testsrc-dominant.mkv (0:02): 50 stripes in rings from the centre outward, each the average colour of its frames, from every frame, not cropped.</desc>
+<metadata>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">testsrc-dominant</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of testsrc-dominant.mkv (0:02): 50 stripes in rings from the centre outward, each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></dc:description>
+   <exif:UserComment><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of testsrc-dominant.mkv (0:02): 50 stripes in rings from the centre outward, each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></exif:UserComment>
+   <xmp:CreatorTool>frameprint 0.1.0</xmp:CreatorTool>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+</metadata>
+<circle cx="32" cy="24" r="24" fill="#abb1b4"/>
+<circle cx="32" cy="24" r="23.04" fill="#abb0b5"/>
+<circle cx="32" cy="24" r="21.6" fill="#abafb5"/>
+<circle cx="32" cy="24" r="20.16" fill="#acaeb5"/>
+<circle cx="32" cy="24" r="18.72" fill="#acaeb6"/>
+<circle cx="32" cy="24" r="17.76" fill="#acaeb5"/>
+<circle cx="32" cy="24" r="16.8" fill="#acafb5"/>
+<circle cx="32" cy="24" r="14.88" fill="#acb0b5"/>
+<circle cx="32" cy="24" r="12.96" fill="#acb1b5"/>
+<circle cx="32" cy="24" r="11.52" fill="#acb0b5"/>
+<circle cx="32" cy="24" r="8.64" fill="#acb0b6"/>
+<circle cx="32" cy="24" r="8.16" fill="#abb0b6"/>
+<circle cx="32" cy="24" r="7.68" fill="#abafb6"/>
+<circle cx="32" cy="24" r="6.72" fill="#aaafb6"/>
+<circle cx="32" cy="24" r="5.76" fill="#abafb6"/>
+<circle cx="32" cy="24" r="4.8" fill="#acafb6"/>
+<circle cx="32" cy="24" r="1.92" fill="#abb0b6"/>
+<circle cx="32" cy="24" r="0.48" fill="#abb1b6"/>
+</svg>

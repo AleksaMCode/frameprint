@@ -179,6 +179,8 @@ pub enum LayoutChoice {
     Strip,
     /// Slices of a circle.
     Wheel,
+    /// Rings from the centre outward.
+    Rings,
 }
 
 /// A request to save the latest barcode.
@@ -189,7 +191,8 @@ pub struct SaveRequest {
     pub path: PathBuf,
     /// How the stripes are arranged.
     pub layout: LayoutChoice,
-    /// The wheel's hole, as a percentage of its diameter.
+    /// The wheel's hole, as a percentage of its diameter (ignored for the
+    /// other layouts).
     pub hole: u8,
     /// Image size: `hd`, `4k`, `a3`, `a2` or `WIDTHxHEIGHT`.
     pub size: String,
@@ -221,6 +224,7 @@ impl SaveRequest {
         let layout = match self.layout {
             LayoutChoice::Strip => Layout::Strip,
             LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
+            LayoutChoice::Rings => Layout::Rings,
         };
         Ok((layout, self.size.parse()?))
     }
@@ -378,6 +382,9 @@ mod tests {
                 }
             )
         );
+        // Rings have no hole: the wheel's setting is kept but not used.
+        let rings = save(json!({"path": "a.png", "layout": "rings", "hole": 30, "size": "4k"}));
+        assert_eq!(rings.style().unwrap(), (Layout::Rings, Size::UHD_4K));
         let holey = save(json!({"path": "a.png", "layout": "wheel", "hole": 91, "size": "hd"}));
         assert!(holey.style().unwrap_err().contains("hole must be 0 to 90%"));
         let huge = save(json!({"path": "a.png", "layout": "strip", "hole": 0, "size": "giant"}));

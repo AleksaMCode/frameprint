@@ -1,5 +1,6 @@
 //! Drawing barcodes as images and writing files.
 
+mod rings;
 mod wheel;
 
 use std::fmt;
@@ -10,6 +11,7 @@ use std::str::FromStr;
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, XMP_KEYWORD};
 
+pub use rings::rings;
 pub use wheel::{Geometry, MAX_HOLE, wheel};
 
 /// Largest accepted image side, in pixels (A2 at 300 DPI is 7016).
@@ -68,17 +70,28 @@ pub enum Layout {
         /// (0 to [`MAX_HOLE`]).
         hole: u8,
     },
+    /// Rings of equal width, from the centre outward, like a tree's.
+    Rings,
+}
+
+impl Layout {
+    /// True for the layouts drawn in a circle (a wheel or rings), which
+    /// default to a square image.
+    pub const fn is_round(self) -> bool {
+        !matches!(self, Self::Strip)
+    }
 }
 
 impl FromStr for Layout {
     type Err = String;
 
-    /// Parses `strip` or `wheel` (without a hole), in any case.
+    /// Parses `strip`, `wheel` (without a hole) or `rings`, in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
             "wheel" => Ok(Self::Wheel { hole: 0 }),
-            _ => Err(format!("expected strip or wheel, got {text:?}")),
+            "rings" => Ok(Self::Rings),
+            _ => Err(format!("expected strip, wheel or rings, got {text:?}")),
         }
     }
 }
@@ -88,6 +101,7 @@ impl fmt::Display for Layout {
         match self {
             Self::Strip => f.write_str("strip"),
             Self::Wheel { .. } => f.write_str("wheel"),
+            Self::Rings => f.write_str("rings"),
         }
     }
 }
@@ -447,6 +461,7 @@ pub fn draw(colours: &[Srgb8], layout: Layout, width: u32, height: u32) -> Resul
     match layout {
         Layout::Strip => strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
+        Layout::Rings => rings(colours, width, height),
     }
 }
 
@@ -558,11 +573,16 @@ mod tests {
     fn layouts_parse_and_print() {
         assert_eq!("strip".parse::<Layout>(), Ok(Layout::Strip));
         assert_eq!(" Wheel ".parse::<Layout>(), Ok(Layout::Wheel { hole: 0 }));
+        assert_eq!("RINGS".parse::<Layout>(), Ok(Layout::Rings));
         let err = "spiral".parse::<Layout>().unwrap_err();
-        assert_eq!(err, "expected strip or wheel, got \"spiral\"");
+        assert_eq!(err, "expected strip, wheel or rings, got \"spiral\"");
         assert_eq!(Layout::Strip.to_string(), "strip");
         assert_eq!(Layout::Wheel { hole: 30 }.to_string(), "wheel");
+        assert_eq!(Layout::Rings.to_string(), "rings");
         assert_eq!(Layout::default(), Layout::Strip);
+        assert!(!Layout::Strip.is_round());
+        assert!(Layout::Wheel { hole: 0 }.is_round());
+        assert!(Layout::Rings.is_round());
     }
 
     #[test]
@@ -575,6 +595,9 @@ mod tests {
         let wheel_image = draw(&colours, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
         assert_eq!(wheel_image, wheel(&colours, 9, 9, 20).unwrap());
         assert!(wheel_image.has_alpha());
+        let rings_image = draw(&colours, Layout::Rings, 9, 9).unwrap();
+        assert_eq!(rings_image, rings(&colours, 9, 9).unwrap());
+        assert!(rings_image.has_alpha());
     }
 
     #[test]
