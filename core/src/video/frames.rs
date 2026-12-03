@@ -70,6 +70,11 @@ pub struct FrameRequest {
     /// still count from the start asked for, that keyframe's being negative,
     /// so it shows until the next keyframe's own time, as in a full render.
     pub keyframes_only: Option<u64>,
+    /// Use only source frames from this part of the video, as `start..end`
+    /// milliseconds from its beginning; the rest are dropped before anything
+    /// else happens to them. With `keyframes_only` and `start_ms`, this keeps
+    /// the keyframe at or before the start from coming from outside the part.
+    pub within_ms: Option<(u64, u64)>,
 }
 
 impl FrameRequest {
@@ -108,7 +113,27 @@ impl FrameRequest {
     /// The crop uses `exact=1`: by default FFmpeg rounds the crop position
     /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
     /// at row 15 would really start at row 14 and keep a letterbox row.
+    ///
+    /// With [`within_ms`](Self::within_ms), a `trim` filter comes first. Its
+    /// times count from the seek point, so the part's start is usually
+    /// negative. Both edges are moved half a millisecond earlier: FFmpeg
+    /// rounds times to the stream's own clock, which could otherwise drop a
+    /// keyframe exactly at the start or keep a frame exactly at the end.
     pub fn filter(&self) -> String {
+        let chain = self.chain();
+        match self.within_ms {
+            Some((from, to)) => {
+                let seek = i128::from(self.start_ms.unwrap_or(0));
+                let edge = |ms: u64| signed_seconds((i128::from(ms) - seek) * 1000 - 500);
+                format!("trim=start={}:end={},{chain}", edge(from), edge(to))
+            }
+            None => chain,
+        }
+    }
+
+    /// [`filter`](Self::filter) without the `trim` for
+    /// [`within_ms`](Self::within_ms).
+    fn chain(&self) -> String {
         let crop = self
             .crop
             .map(|c| format!("crop={}:{}:{}:{}:exact=1,", c.width, c.height, c.x, c.y));
@@ -201,6 +226,14 @@ fn seconds(ms: u64) -> String {
     format!("{}.{:03}", ms / 1000, ms % 1000)
 }
 
+/// Microseconds, which may be negative, as FFmpeg seconds with exactly six
+/// decimals, e.g. `-0.800500`.
+fn signed_seconds(us: i128) -> String {
+    let sign = if us < 0 { "-" } else { "" };
+    let us = us.unsigned_abs();
+    format!("{sign}{}.{:06}", us / 1_000_000, us % 1_000_000)
+}
+
 /// One decoded frame: `width` × `height` RGB pixels, row by row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frame {
@@ -282,6 +315,7 @@ impl<R: Read> FrameReader<R> {
             start_ms: None,
             frame_limit: None,
             keyframes_only: None,
+            within_ms: None,
         };
         Ok(Self {
             frame_bytes: probe.frame_bytes()?,
@@ -512,6 +546,7 @@ mod tests {
             start_ms: None,
             frame_limit: None,
             keyframes_only: None,
+            within_ms: None,
         }
     }
 
@@ -665,6 +700,45 @@ mod tests {
             "{}",
             cropped.filter()
         );
+    }
+
+    #[test]
+    fn frames_outside_a_part_are_dropped_first() {
+        // A sample at 4.8 s of the part 4 s to 8 s: times count from the
+        // seek point, and both edges move half a millisecond earlier.
+        let sample = FrameRequest {
+            start_ms: Some(4800),
+            frame_limit: Some(3),
+            keyframes_only: Some(8000),
+            within_ms: Some((4000, 8000)),
+            ..request()
+        };
+        assert_eq!(
+            sample.filter(),
+            "trim=start=-0.800500:end=3.199500,\
+             scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24,\
+             tpad=stop_mode=clone:stop_duration=12.800,fps=30000/1001:round=up:start_time=0,\
+             trim=duration=8.000"
+        );
+        // Without a seek, times count from the video's start.
+        let whole = FrameRequest {
+            within_ms: Some((1000, 2500)),
+            ..request()
+        };
+        assert_eq!(
+            whole.filter(),
+            "trim=start=0.999500:end=2.499500,\
+             fps=30000/1001:start_time=0,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
+        );
+        assert!(request().filter().starts_with("fps="));
+    }
+
+    #[test]
+    fn signed_seconds_have_six_decimals() {
+        assert_eq!(signed_seconds(0), "0.000000");
+        assert_eq!(signed_seconds(-500), "-0.000500");
+        assert_eq!(signed_seconds(83_045_000), "83.045000");
+        assert_eq!(signed_seconds(-1_200_001), "-1.200001");
     }
 
     #[test]

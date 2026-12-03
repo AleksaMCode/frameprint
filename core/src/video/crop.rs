@@ -7,7 +7,9 @@
 //!    first and last 5% (logos and credits often have other framing). Only
 //!    keyframes are decoded: an exact seek otherwise decodes every frame
 //!    back to the previous keyframe, and the picture area is just as visible
-//!    in a keyframe.
+//!    in a keyframe. For a trimmed video the points are spread over the part
+//!    used instead, and keyframes from outside it are ignored, so framing
+//!    the barcode never shows cannot stop its bars from being cropped.
 //! 2. In each frame, a row is picture if its average brightness is above a
 //!    small threshold; columns are then measured within those rows. That
 //!    gives the frame's picture box. All-black frames give nothing.
@@ -258,12 +260,14 @@ fn scale_axis(start: u32, length: u32, reduced: u32, full: u32) -> (u32, u32) {
     )
 }
 
-/// Decodes one sample and returns the union of its frames' picture boxes.
+/// Decodes one sample and returns the union of its frames' picture boxes,
+/// using only frames from `span_ms` when given.
 fn sample(
     ffmpeg: &Path,
     input: &Path,
     info: &VideoInfo,
     start_ms: u64,
+    span_ms: Option<(u64, u64)>,
 ) -> Result<Option<Crop>, Error> {
     let factor = reduction(info.width, info.height);
     let reduced = ((info.width / factor).max(1), (info.height / factor).max(1));
@@ -276,6 +280,7 @@ fn sample(
         start_ms: Some(start_ms),
         frame_limit: Some(FRAMES_PER_SAMPLE),
         keyframes_only: Some(info.duration_ms()),
+        within_ms: span_ms,
     };
     let mut found: Option<Crop> = None;
     for frame in read_frames(ffmpeg, &request)? {
@@ -286,8 +291,31 @@ fn sample(
     Ok(found.map(|crop| scale_up(crop, reduced, (info.width, info.height))))
 }
 
+/// Times (in milliseconds from the video's start) at which to sample the
+/// part `span_ms` of it, or the whole video for `None`: spread as in
+/// [`sample_times_ms`], over the part's own length.
+fn sample_times_in(info: &VideoInfo, span_ms: Option<(u64, u64)>) -> Vec<u64> {
+    match span_ms {
+        Some((start, end)) => {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "exact for any length under 285 000 years"
+            )]
+            let seconds = end.saturating_sub(start) as f64 / 1000.0_f64;
+            sample_times_ms(seconds)
+                .into_iter()
+                .map(|ms| ms + start)
+                .collect()
+        }
+        None => sample_times_ms(info.duration),
+    }
+}
+
 /// Finds black bars in `input` and returns the crop that removes them, or
 /// `None` if there are none (or none can be detected reliably).
+///
+/// `span_ms` limits detection to the part of the video used, as `start..end`
+/// milliseconds; `None` looks at the whole video.
 ///
 /// Samples are decoded a few at a time in parallel; combining them takes the
 /// union, which does not depend on the order, so the result is always the
@@ -297,14 +325,21 @@ fn sample(
 ///
 /// The first error, if every sample failed (for example because `ffmpeg`
 /// cannot be run). Samples that fail while others succeed are ignored.
-pub fn detect_crop(ffmpeg: &Path, input: &Path, info: &VideoInfo) -> Result<Option<Crop>, Error> {
-    let times = sample_times_ms(info.duration);
+pub fn detect_crop(
+    ffmpeg: &Path,
+    input: &Path,
+    info: &VideoInfo,
+    span_ms: Option<(u64, u64)>,
+) -> Result<Option<Crop>, Error> {
+    let times = sample_times_in(info, span_ms);
     let mut results = Vec::with_capacity(times.len());
     for batch in times.chunks(PARALLEL_SAMPLES) {
         std::thread::scope(|scope| {
             let handles: Vec<_> = batch
                 .iter()
-                .map(|&start_ms| scope.spawn(move || sample(ffmpeg, input, info, start_ms)))
+                .map(|&start_ms| {
+                    scope.spawn(move || sample(ffmpeg, input, info, start_ms, span_ms))
+                })
                 .collect();
             for handle in handles {
                 results.push(handle.join().unwrap_or_else(|_| {
@@ -429,6 +464,31 @@ mod tests {
         assert_eq!(sample_times_ms(0.0), Vec::<u64>::new());
         assert_eq!(sample_times_ms(f64::NAN), Vec::<u64>::new());
         assert_eq!(sample_times_ms(-1.0), Vec::<u64>::new());
+    }
+
+    #[test]
+    fn a_trimmed_part_is_sampled_only_inside_itself() {
+        let info = VideoInfo {
+            width: 1920,
+            height: 1080,
+            frame_rate: crate::video::Rational { num: 24, den: 1 },
+            duration: 7200.0,
+            frame_count: None,
+        };
+        // The whole video: as before.
+        assert_eq!(sample_times_in(&info, None), sample_times_ms(7200.0));
+        // 2 s from 60 s on: spread like a 2 s video, 60 s later.
+        assert_eq!(
+            sample_times_in(&info, Some((60_000, 62_000))),
+            [60_400, 61_000, 61_600]
+        );
+        let times = sample_times_in(&info, Some((60_000, 120_000)));
+        assert_eq!(times.len(), 30);
+        assert!(times.iter().all(|&ms| (63_000..117_000).contains(&ms)));
+        assert_eq!(
+            sample_times_in(&info, Some((5000, 5000))),
+            Vec::<u64>::new()
+        );
     }
 
     #[test]
@@ -617,7 +677,8 @@ mod tests {
             duration: 10.0,
             frame_count: None,
         };
-        let err = detect_crop(Path::new("no-such-ffmpeg"), Path::new("x.mkv"), &info).unwrap_err();
+        let err =
+            detect_crop(Path::new("no-such-ffmpeg"), Path::new("x.mkv"), &info, None).unwrap_err();
         assert!(matches!(err, Error::Run { .. }), "{err:?}");
     }
 }

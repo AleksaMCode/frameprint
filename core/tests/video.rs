@@ -121,6 +121,7 @@ fn request(input: &Path, info: &VideoInfo, width: u32, height: u32) -> FrameRequ
         start_ms: None,
         frame_limit: None,
         keyframes_only: None,
+        within_ms: None,
     }
 }
 
@@ -376,6 +377,7 @@ fn a_file_that_is_not_a_video_is_reported() {
         start_ms: None,
         frame_limit: None,
         keyframes_only: None,
+        within_ms: None,
     };
     let results: Vec<_> = read_frames(&tools.ffmpeg, &request).unwrap().collect();
     assert_eq!(results.len(), 1);
@@ -451,7 +453,7 @@ fn detect(tools: &Tools, name: &str, filter: &str) -> Option<Crop> {
         ],
     );
     let info = probe(&tools.ffprobe, &clip).unwrap();
-    detect_crop(&tools.ffmpeg, &clip, &info).unwrap()
+    detect_crop(&tools.ffmpeg, &clip, &info, None).unwrap()
 }
 
 #[test]
@@ -538,7 +540,7 @@ fn dark_scenes_do_not_shrink_the_crop() {
     );
     let info = probe(&tools.ffprobe, &clip).unwrap();
     assert_eq!(
-        detect_crop(&tools.ffmpeg, &clip, &info).unwrap(),
+        detect_crop(&tools.ffmpeg, &clip, &info, None).unwrap(),
         Some(Crop {
             width: 320,
             height: 136,
@@ -713,7 +715,7 @@ fn crop_is_found_when_samples_fall_after_the_last_keyframe() {
         ],
     );
     let info = probe(&tools.ffprobe, &clip).unwrap();
-    let found = detect_crop(&tools.ffmpeg, &clip, &info)
+    let found = detect_crop(&tools.ffmpeg, &clip, &info, None)
         .unwrap()
         .expect("the bars must be found");
     // Lossy coding can blur the picture edge by a row.

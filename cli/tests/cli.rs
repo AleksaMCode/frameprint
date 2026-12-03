@@ -813,6 +813,75 @@ fn a_trim_keeps_every_frame_before_its_end_and_none_at_it() {
 }
 
 #[test]
+fn bars_are_found_in_the_trimmed_part_only() {
+    let Some(tools) = tools() else { return };
+    let bars = serde_json::json!({"width": 64_u32, "height": 24_u32, "x": 0_u32, "y": 6_u32});
+    // White filling the frame for 4 s, then letterboxed to 64×24 for 4 s,
+    // with keyframes only where forced (none added at the change of
+    // picture). With keyframes at 0, 3 and 6 s, a sample just after 4 s
+    // seeks back to the full-frame keyframe at 3 s, outside the trimmed
+    // part; with keyframes at 0 and 4 s, every sample's keyframe lies
+    // exactly on the part's start.
+    for (name, keyframes) in [("before.mkv", "0,3,6"), ("on-start.mkv", "0,4")] {
+        let clip = tools.make_clip(
+            name,
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                "color=white:s=64x36:r=24:d=4",
+                "-f",
+                "lavfi",
+                "-i",
+                "color=white:s=64x24:r=24:d=4,pad=64:36:0:6",
+                "-filter_complex",
+                "[0][1]concat=n=2:v=1",
+                "-c:v",
+                "mpeg4",
+                "-q:v",
+                "2",
+                "-g",
+                "1000",
+                "-sc_threshold",
+                "1000000000",
+                "-force_key_frames",
+                keyframes,
+            ],
+        );
+        let run = |extra: &[&str]| {
+            let mut args = vec!["--stripes", "2"];
+            args.extend(extra);
+            let (_, files) = tools.outputs(&clip, &["letterboxed.json"], &args);
+            let json: serde_json::Value = serde_json::from_slice(&files[0]).unwrap();
+            let colours: Vec<String> = json["stripes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|stripe| stripe["colour"].as_str().unwrap().to_owned())
+                .collect();
+            (json["crop"].clone(), colours)
+        };
+        for quick in [&[][..], &["--quick"]] {
+            let mut extra = vec!["--start", "4s"];
+            extra.extend(quick);
+            let (crop, colours) = run(&extra);
+            assert_eq!(crop, bars, "{name}, quick: {quick:?}");
+            for colour in &colours {
+                assert!(
+                    colour.as_str() > "#f0f0f0",
+                    "{name}: {colour}, quick: {quick:?}"
+                );
+            }
+        }
+        // The whole video still keeps the full frame its first half needs,
+        // so the bars darken the second half.
+        let (crop, colours) = run(&[]);
+        assert_eq!(crop, serde_json::Value::Null, "{name}");
+        assert!(colours[1].as_str() < "#e0e0e0", "{name}: {colours:?}");
+    }
+}
+
+#[test]
 fn a_trim_that_leaves_nothing_is_an_error() {
     let Some(tools) = tools() else { return };
     let clip = four_colours(&tools);

@@ -547,6 +547,7 @@ impl Decoding {
             frame_limit: (self.trimmed && self.keyframes_only.is_none())
                 .then(|| u32::try_from(self.expected).unwrap_or(u32::MAX)),
             keyframes_only: self.keyframes_only,
+            within_ms: None,
         }
     }
 }
@@ -592,7 +593,12 @@ pub fn compute_cancellable(
     let duration_ms = end_ms - start_ms;
     let plan = ChunkPlan::new(options.stripes, expected)?;
     let crop = match options.crop {
-        CropMode::Auto => detect_crop(&tools.ffmpeg, input, &info)?,
+        CropMode::Auto => detect_crop(
+            &tools.ffmpeg,
+            input,
+            &info,
+            decoding.trimmed.then_some((start_ms, end_ms)),
+        )?,
         CropMode::Off => None,
         CropMode::Manual(crop) if crop.fits(info.width, info.height) => Some(crop),
         CropMode::Manual(crop) => {
