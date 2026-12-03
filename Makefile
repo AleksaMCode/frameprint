@@ -5,8 +5,9 @@ APP := app
 # Bump to the latest release when updating tools (the CI cache key follows this file).
 LLVM_COV_VERSION ?= 0.9.2
 AUDIT_VERSION ?= 0.23.0
+ABOUT_VERSION ?= 0.9.3
 
-.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-browsers app-browser-deps app-frontend app-dev app-audit app-audit-fix
+.PHONY: build run test fmt fmt-check lint coverage-tools coverage audit-tools audit audit-cargo fetch-ffmpeg app-deps app-browsers app-browser-deps app-frontend app-dev app-audit app-audit-fix package-tools package ffmpeg-sources
 
 # The desktop app embeds its built frontend and needs the FFmpeg sidecars to
 # compile (Tauri checks that every bundled program exists), so every target
@@ -86,3 +87,12 @@ app-audit: ## Check the app's package-lock.json against the npm advisory databas
 
 app-audit-fix: ## Update vulnerable frontend packages where a fixed version fits package.json
 	$(NPM) --prefix $(APP) audit fix
+
+package-tools: ## Install cargo-about locally (needed once for `make package`)
+	$(CARGO) install cargo-about --version $(ABOUT_VERSION) --features cli --locked
+
+package: ## Build this system's release files (installer, AppImage/.deb, CLI archive) into release/<version>/
+	$(CARGO) xtask package
+
+ffmpeg-sources: ## Download the FFmpeg source mirror's files into release/ffmpeg-<version>/
+	$(CARGO) xtask ffmpeg-sources
