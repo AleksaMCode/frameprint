@@ -24,13 +24,18 @@ Turns a film into a *film barcode*: every slice of time becomes one coloured str
   - [Average or dominant colour](#average-or-dominant-colour)
   - [Layouts](#layouts)
 - [Install](#install)
+- [Using the app](#using-the-app)
+  - [Colours](#colours)
+  - [Layout](#layout)
+  - [Advanced](#advanced)
+  - [Save](#save)
 - [Command line](#command-line)
 - [Licence](#licence)
 
 ## What it does
 - **Two ways to colour a stripe.** *Average* blends every pixel of the stripe's frames, in linear light, so it is true to the overall tone of each moment. *Dominant* groups the colours into clusters and picks the one that stands out, favouring saturated colours, so it keeps the accents an average would wash out.
 - **Twelve layouts.** Side by side or top to bottom, a wheel, rings (of equal width or equal area), nested frames, a spiral, a grid read like text, a skyline and a waveform whose heights follow how light each moment is, and a sunburst. See [Layouts](#layouts).
-- **Black bars removed.** Letterboxing and pillarboxing are found and cropped automatically, so they don't darken every stripe. They can also be kept, or cropped by hand.
+- **Black bars removed.** Letterboxing and pillarboxing are found and cropped automatically, so they don't darken every stripe. They can also be kept, or, on the command line, cropped by hand.
 - **Any part of the film.** Start and end times skip the logos before a film or the credits after it.
 - **A quick preview first.** A rough barcode from keyframes appears within seconds, then the full one replaces it when every frame has been read. Changing the layout or size only redraws; it never reads the film again.
 - **Sizes for screens and print.** HD, 4K, square, A3 and A2 at 300 DPI, or any custom size up to 100 million pixels. The number of stripes can be set on its own.
@@ -136,6 +141,47 @@ Turns a film into a *film barcode*: every slice of time becomes one coloured str
 
 ## Install
 <!-- Installers and downloads will be listed here. -->
+
+## Using the app
+Open a video with **Open video…** or drop it on the window. The barcode appears on the right and is redrawn as you change the settings in the sidebar. Settings that change the colours read the film again; the layout and the size only redraw it.
+
+### Colours
+| Setting | What it does |
+|---|---|
+| **Stripe colour** | *Average* (default) blends every pixel of each slice of the film; *Dominant* picks the colour that stands out. See [Average or dominant colour](#average-or-dominant-colour). |
+| **Clusters** | With *Dominant*: how many groups the colours are sorted into before one is picked, 3 to 8 (default 5). More clusters find smaller accents. |
+| **Vibrance** | With *Dominant*: how much saturated colours are favoured over large dull ones, 0 to 3 (default 1). At 0 the largest group always wins. |
+| **Black bars** | *Crop automatically* (default) finds letterboxing and pillarboxing and leaves it out, so it doesn't darken every stripe; *Keep* uses the whole frame. |
+
+### Layout
+| Setting | What it does |
+|---|---|
+| **Shape** | How the stripes are arranged: one of the twelve [layouts](#layouts). |
+| **Hole** | For the wheel and the sunburst: the size of the empty middle, 0 to 90% of the diameter (default 20%). |
+| **Ring width** | For rings: *Equal* (default) makes every ring as wide, like a tree's, so the outer rings take up more of the image; *Equal area* makes every ring cover the same area, so each moment of the film weighs the same. |
+| **Turns** | For the spiral: how many times it goes round, 1 to 20 (default 5). |
+| **Row length** | For the grid: how much of the film each row holds, 1 to 15 minutes (default 5). |
+
+### Advanced
+Closed at first, as most films need none of these. If a value in it isn't valid, its field and the *Advanced* heading turn red, even while the section is closed, and nothing is rendered until it is fixed.
+
+| Setting | What it does |
+|---|---|
+| **Stripes** | How many slices the film is cut into, each one stripe, 1 to 100,000 (default 1920). More stripes show shorter moments, up to about one per pixel of the saved image; beyond that they add no detail. |
+| **Start** | Where to begin, to skip logos before the film: `1:30`, `90s`, `2m` or `90` (seconds). Empty starts at the beginning. |
+| **End** | Where to stop: a time like `2:27:59`, or with a minus a time before the end, like `-5m` to leave out the last five minutes of credits. Empty runs to the end. |
+| **Quick preview first** | Ticked (default): a rough barcode from keyframes appears within seconds, then the full one replaces it. Unticked: only the full barcode is made, a little sooner, with nothing shown until it is done. Changing it applies from the next render. |
+
+### Save
+| Setting | What it does |
+|---|---|
+| **Size** | The saved image's size: HD, 4K, A3 or A2 print at 300 DPI, or a square. With the vertical strip, landscape sizes are turned upright. |
+| **Custom…** | Shows *Width* and *Height* fields, filled with the size chosen before. Each side can be 1 to 32,768 pixels, and the whole image at most 100 million pixels; a size outside that turns red and can't be saved. A custom size is used exactly as typed. |
+| **PNG, SVG, JSON** | Save the barcode as an image, as a vector file that scales to any size, or as its stripe colours and times as data. Saving during the quick preview saves the preview, and says so. |
+
+
+> [!NOTE]
+> The **About frameprint** link at the bottom of the sidebar shows the version, the FFmpeg in use and where the log is, with details to copy into a bug report.
 
 ## Command line
 Everything the app does is also available from the command line, for scripts and batches:
