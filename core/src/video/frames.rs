@@ -110,6 +110,13 @@ impl FrameRequest {
     /// frame shows the latest keyframe at or before its time, never a later
     /// one.
     ///
+    /// Otherwise the end of the video is rounded up too (`eof_action=pass`):
+    /// by default FFmpeg rounds it to the nearest output time, which drops
+    /// the last frame when the video ends less than half a frame after it
+    /// starts, as a part trimmed from a start between frames can. Every
+    /// frame starting before the end is kept, as many as
+    /// `frames_before` in the barcode counts.
+    ///
     /// The crop uses `exact=1`: by default FFmpeg rounds the crop position
     /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
     /// at row 15 would really start at row 14 and keep a letterbox row.
@@ -159,7 +166,10 @@ impl FrameRequest {
                     self.frame_rate
                 )
             }
-            None => format!("fps={}:start_time=0,{crop_and_scale}", self.frame_rate),
+            None => format!(
+                "fps={}:start_time=0:eof_action=pass,{crop_and_scale}",
+                self.frame_rate
+            ),
         }
     }
 
@@ -580,7 +590,7 @@ mod tests {
     fn filter_sets_rate_then_crops_then_scales_bit_exactly() {
         assert_eq!(
             request().filter(),
-            "fps=30000/1001:start_time=0,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
+            "fps=30000/1001:start_time=0:eof_action=pass,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
         );
         let cropped = FrameRequest {
             crop: Some(Crop {
@@ -593,7 +603,7 @@ mod tests {
         };
         assert_eq!(
             cropped.filter(),
-            "fps=30000/1001:start_time=0,crop=1920:800:0:140:exact=1,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
+            "fps=30000/1001:start_time=0:eof_action=pass,crop=1920:800:0:140:exact=1,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
         );
     }
 
@@ -620,7 +630,7 @@ mod tests {
                 "-sws_flags",
                 "area+accurate_rnd+bitexact",
                 "-vf",
-                "fps=30000/1001:start_time=0,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24",
+                "fps=30000/1001:start_time=0:eof_action=pass,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24",
                 "-fps_mode",
                 "passthrough",
                 "-f",
@@ -728,7 +738,7 @@ mod tests {
         assert_eq!(
             whole.filter(),
             "trim=start=0.999500:end=2.499500,\
-             fps=30000/1001:start_time=0,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
+             fps=30000/1001:start_time=0:eof_action=pass,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
         );
         assert!(request().filter().starts_with("fps="));
     }

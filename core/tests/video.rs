@@ -653,6 +653,53 @@ fn barcode_in(
     (result.colours, frames)
 }
 
+#[test]
+fn a_trim_to_the_end_of_the_file_decodes_every_frame_before_it() {
+    use frameprint_core::barcode::{self, CropMode, Options};
+    use frameprint_core::trim::{TimePoint, Trim};
+    let Some(tools) = tools() else { return };
+    // One frame a second, at 0, 1, 2 and 3 s, ending at 4 s.
+    let clip = tools.make_clip(
+        "four-seconds.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=s=16x9:r=1:d=4",
+            "-c:v",
+            "ffv1",
+        ],
+    );
+    assert_eq!(probe(&tools.ffprobe, &clip).unwrap().expected_frames(), 4);
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    // From 0.75 s to the end at 4 s: 3.25 s, so frames at 0, 1, 2 and 3 s
+    // of the part start before its end, the last one 3.75 s into the video.
+    // The file ends a quarter of a frame after that frame starts, which the
+    // fps filter would round down to drop it. Parts a whole number of frames
+    // long, or ending more than half a frame after their last one, lose
+    // nothing.
+    for (start, frames) in [(750, 4), (250, 4), (1000, 3)] {
+        let options = Options {
+            crop: CropMode::Off,
+            trim: Trim {
+                start: Some(TimePoint::FromStart(start)),
+                end: None,
+            },
+            ..Options::new(1)
+        };
+        let (mut done, mut expected) = (0, 0);
+        let barcode = barcode::compute(&barcode_tools, &clip, &options, &mut |progress| {
+            (done, expected) = (progress.frames_done, progress.frames_expected);
+        })
+        .unwrap();
+        assert_eq!((done, expected), (frames, frames), "from {start} ms");
+        assert_eq!(barcode.colours.len(), 1);
+    }
+}
+
 fn reddish(colour: Srgb8) -> bool {
     colour.r > 200 && colour.b < 60
 }
