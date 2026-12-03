@@ -4,7 +4,7 @@
 
 use std::f64::consts::TAU;
 
-use super::wheel::{corners_differ, paint, slice_of};
+use super::wheel::{paint, slice_of};
 use super::{Error, Geometry, Image};
 use crate::colour::Srgb8;
 
@@ -57,15 +57,7 @@ impl Spiral {
     /// How far along the band the point (`x`, `y`) is, in turns, or `None`
     /// off the band (in a gap, before its start or past its end).
     pub fn turn_at(&self, x: f64, y: f64) -> Option<f64> {
-        let dx = x - self.centre_x;
-        let up = self.centre_y - y;
-        let radius = (dx * dx + up * up).sqrt();
-        // Clockwise from 12 o'clock, as in a wheel.
-        let mut angle = libm::atan2(dx, up);
-        if angle < 0.0_f64 {
-            angle += TAU;
-        }
-        let fraction = (angle / TAU).min(1.0_f64);
+        let (radius, fraction) = self.polar(x, y);
         let across = radius / self.pitch - fraction;
         if across < 0.0_f64 {
             return None;
@@ -75,6 +67,25 @@ impl Spiral {
         let half_gap = GAP / 2.0_f64;
         let turn = coil + fraction;
         (within >= half_gap && within <= 1.0_f64 - half_gap && turn < self.turns).then_some(turn)
+    }
+
+    /// The point (`x`, `y`)'s distance from the centre and its angle as a
+    /// fraction of a turn, clockwise from 12 o'clock, as in a wheel.
+    fn polar(&self, x: f64, y: f64) -> (f64, f64) {
+        let dx = x - self.centre_x;
+        let up = self.centre_y - y;
+        let radius = (dx * dx + up * up).sqrt();
+        let mut angle = libm::atan2(dx, up);
+        if angle < 0.0_f64 {
+            angle += TAU;
+        }
+        (radius, (angle / TAU).min(1.0_f64))
+    }
+
+    /// The stripe at `turn` along the band, of `stripes`, or `None` past
+    /// its end.
+    fn stripe_of_turn(&self, turn: f64, stripes: usize) -> Option<usize> {
+        (turn < self.turns).then(|| slice_of(self.share(turn), stripes))
     }
 
     /// The share of the band, from 0 to 1, before `turn`.
@@ -93,7 +104,7 @@ impl Spiral {
     /// band.
     pub fn stripe_at(&self, x: f64, y: f64, stripes: usize) -> Option<usize> {
         self.turn_at(x, y)
-            .map(|turn| slice_of(self.share(turn), stripes))
+            .and_then(|turn| self.stripe_of_turn(turn, stripes))
     }
 
     /// The point at `turn` along the band, at `across` (0 for the band's
@@ -109,10 +120,65 @@ impl Spiral {
     }
 }
 
+/// Where a distance `across` the coils (see [`Spiral::turn_at`]) falls: the
+/// coil number, and whether that is on the coil's band (`true`) or in the
+/// gap after it (`false`; coil -1 is before the band starts).
+fn piece(across: f64) -> (f64, bool) {
+    let from_first = across - GAP / 2.0_f64;
+    let coil = from_first.floor();
+    (coil, coil >= 0.0_f64 && from_first - coil <= 1.0_f64 - GAP)
+}
+
 /// True when the pixel centred at (`x`, `y`) may hold more than one stripe
-/// or an edge of the band (see [`corners_differ`]).
+/// or an edge of the band, so it is sampled finely. Never false for a pixel
+/// that is partly on the band and partly off it, or across two stripes,
+/// however thin the coils: the pixel is bounded by its nearest and farthest
+/// radius and its smallest and largest angle, and only where that whole
+/// range is in one gap, or on one coil within one stripe, is it plain.
 fn near_an_edge(spiral: &Spiral, x: f64, y: f64, stripes: usize) -> bool {
-    corners_differ(x, y, |x, y| spiral.stripe_at(x, y, stripes))
+    let (left, right, top, bottom) = (x - 0.5_f64, x + 0.5_f64, y - 0.5_f64, y + 0.5_f64);
+    let (centre_x, centre_y) = (spiral.centre_x, spiral.centre_y);
+    // A pixel holding the centre, or reaching the line from it to 12
+    // o'clock (where the band starts and ends and the angle wraps from a
+    // whole turn to 0), is always sampled: a column of pixels at most.
+    if left <= centre_x && centre_x <= right && top <= centre_y {
+        return true;
+    }
+    let corners = [(left, top), (right, top), (left, bottom), (right, bottom)]
+        .map(|(x, y)| spiral.polar(x, y));
+    let nearest = spiral
+        .polar(centre_x.clamp(left, right), centre_y.clamp(top, bottom))
+        .0;
+    let farthest = corners
+        .iter()
+        .map(|&(radius, _)| radius)
+        .fold(0.0_f64, f64::max);
+    let first = corners
+        .iter()
+        .map(|&(_, angle)| angle)
+        .fold(1.0_f64, f64::min);
+    let last = corners
+        .iter()
+        .map(|&(_, angle)| angle)
+        .fold(0.0_f64, f64::max);
+    // Every point of the pixel is within these bounds, give or take
+    // rounding.
+    let slack = 1e-9_f64;
+    // Beyond the outer edge of the band's end, nothing is drawn.
+    if nearest / spiral.pitch > spiral.turns + 1.0_f64 - GAP / 2.0_f64 + slack {
+        return false;
+    }
+    let low = piece(nearest / spiral.pitch - last - slack);
+    let high = piece(farthest / spiral.pitch - first + slack);
+    if low != high {
+        return true;
+    }
+    let (coil, on_band) = low;
+    // On one coil the stripe only moves on with the angle, so the pixel's
+    // first and last angle tell whether it stays in one.
+    on_band
+        && spiral.stripe_of_turn((coil + first - slack).max(0.0_f64), stripes)
+            != spiral.stripe_of_turn(coil + last + slack, stripes)
 }
 
 /// Draws a spiral of `turns` turns: the stripes run along the band from its
@@ -222,13 +288,66 @@ mod tests {
     }
 
     #[test]
-    fn edges_are_found_where_corners_differ() {
+    fn edges_are_found_from_the_pixels_bounds() {
         let s = Spiral::new(200, 200, 9);
         assert!(near_an_edge(&s, 100.0, 90.0, 2)); // the gap straight up
         assert!(!near_an_edge(&s, 107.5, 100.0, 2)); // inside the first coil
         // Just left of 12 o'clock near the middle, the band has not begun.
         assert!(near_an_edge(&s, 100.0, 95.0, 2));
         assert!(!near_an_edge(&s, 2.0, 2.0, 2)); // far outside
+        // At 3 o'clock the fifth coil is at radius 42.5–52.
+        assert!(!near_an_edge(&s, 145.5, 100.0, 2));
+        assert!(near_an_edge(&s, 152.0, 100.0, 2));
+    }
+
+    #[test]
+    fn no_pixel_the_band_reaches_is_left_plain() {
+        // Wherever a pixel is not sampled finely, a fine grid of points in
+        // it all fall where its centre does: on one stripe, or off the band.
+        // Small canvases and many turns make coils thinner than a pixel.
+        for (width, height, turns, stripes) in [
+            (1, 1, 1, 1),
+            (2, 3, 1, 3),
+            (5, 5, 2, 7),
+            (9, 6, 4, 50),
+            (16, 16, 50, 5),
+            (40, 30, 3, 200),
+            (64, 64, 20, 1000),
+        ] {
+            let s = Spiral::new(width, height, turns);
+            for y in 0..height {
+                for x in 0..width {
+                    let (x, y) = (f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    if near_an_edge(&s, x, y, stripes) {
+                        continue;
+                    }
+                    let centre = s.stripe_at(x, y, stripes);
+                    for row in 0..16 {
+                        for column in 0..16 {
+                            let (dx, dy) = (
+                                (f64::from(column) + 0.5) / 16.0 - 0.5,
+                                (f64::from(row) + 0.5) / 16.0 - 0.5,
+                            );
+                            assert_eq!(
+                                s.stripe_at(x + dx, y + dy, stripes),
+                                centre,
+                                "{width}×{height}, {turns} turns, pixel ({x}, {y})"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_spiral_smaller_than_a_pixel_still_shows() {
+        // The pixel's centre is before the band starts and its corners are
+        // past its end, yet the band crosses it.
+        let image = spiral(&[RED], 1, 1, 1).unwrap();
+        let alpha = image.alpha(0, 0).unwrap();
+        assert!(0 < alpha && alpha < 255, "{alpha}");
+        assert_eq!(image.pixel(0, 0).unwrap(), RED);
     }
 
     fn rgba(image: &Image, x: u32, y: u32) -> [u8; 4] {
