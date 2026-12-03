@@ -166,6 +166,7 @@ fn failed_and_replaced_renders_and_failed_saves_are_logged() {
                     path: PathBuf::from("barcode.png"),
                     layout: LayoutChoice::Strip,
                     hole: 0,
+                    equal_area: false,
                     turns: 5,
                     row_seconds: 300,
                     size: "hd".into(),

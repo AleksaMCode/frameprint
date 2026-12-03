@@ -9,7 +9,10 @@ use std::fmt::Write as _;
 
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, escape};
-use crate::render::{Error, Geometry, Grid, Heights, Layout, Size, Spiral, check_size, ring_order};
+use crate::render::{
+    Error, Geometry, Grid, Heights, Layout, RingWidths, Size, Spiral, check_size, ring_order,
+    ring_reach,
+};
 
 /// Draws the stripes of a film `duration_ms` long in `layout` as an SVG
 /// document of `size`. With a print resolution the document's size is given
@@ -38,7 +41,11 @@ pub fn draw(
         Layout::Strip => strip(colours, size),
         Layout::VerticalStrip => vertical_strip(colours, size),
         Layout::Wheel { hole } => wheel(colours, size, hole),
-        Layout::Rings { inward } => rings(&ring_order(colours, inward), size),
+        Layout::Rings { inward, widths } => rings(
+            &ring_order(colours, inward),
+            size,
+            widths == RingWidths::EqualArea,
+        ),
         Layout::Squares { inward } => squares(&ring_order(colours, inward), size),
         Layout::Spiral { turns } => spiral(colours, size, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, size, row_seconds),
@@ -267,20 +274,21 @@ fn sunburst(colours: &[Srgb8], size: Size, hole: u8) -> String {
 }
 
 /// Rings: stripe `i` of `n` is the ring from `i / n` to `(i + 1) / n` of the
-/// radius, from the centre outward, as in the PNG (inward rings are passed
-/// in already reversed, see [`ring_order`]).
+/// radius (from `√(i / n)` to `√((i + 1) / n)` for `equal_area`), from the
+/// centre outward, as in the PNG (inward rings are passed in already
+/// reversed, see [`ring_order`]).
 ///
 /// Each run of equal colours is a whole disc out to its outer edge, drawn
 /// from the outermost in, so every ring is the visible part of its disc and
 /// each border is anti-aliased over the solid disc of the ring outside it,
 /// never over the background.
-fn rings(colours: &[Srgb8], size: Size) -> String {
+fn rings(colours: &[Srgb8], size: Size, equal_area: bool) -> String {
     let geometry = Geometry::new(size.width, size.height, 0);
     let count = count_f64(colours.len());
     let (x, y) = (num(geometry.centre_x), num(geometry.centre_y));
     let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
     for (first, length, colour) in runs(colours).into_iter().rev() {
-        let radius = geometry.outer * count_f64(first + length) / count;
+        let radius = geometry.outer * ring_reach(count_f64(first + length) / count, equal_area);
         let _ = writeln!(
             svg,
             "<circle cx=\"{x}\" cy=\"{y}\" r=\"{}\" fill=\"{colour}\"/>",
@@ -854,7 +862,10 @@ mod tests {
         let svg = draw(
             &[RED, GREEN, GREEN, BLUE],
             0,
-            Layout::Rings { inward: false },
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            },
             screen(120, 100),
         )
         .unwrap();
@@ -867,11 +878,34 @@ mod tests {
              <circle cx=\"60\" cy=\"50\" r=\"12.5\" fill=\"#ff0000\"/>\n\
              </svg>\n"
         );
+        // Of equal area, the discs reach √¾ and √¼ of the radius.
+        let equal_area = draw(
+            &[RED, GREEN, GREEN, BLUE],
+            0,
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::EqualArea,
+            },
+            screen(120, 100),
+        )
+        .unwrap();
+        assert_eq!(
+            equal_area,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"100\" \
+             viewBox=\"0 0 120 100\">\n\
+             <circle cx=\"60\" cy=\"50\" r=\"50\" fill=\"#0000ff\"/>\n\
+             <circle cx=\"60\" cy=\"50\" r=\"43.301\" fill=\"#00ff00\"/>\n\
+             <circle cx=\"60\" cy=\"50\" r=\"25\" fill=\"#ff0000\"/>\n\
+             </svg>\n"
+        );
         // Inward, the first stripe is the outer ring.
         let inward = draw(
             &[RED, GREEN, GREEN, BLUE],
             0,
-            Layout::Rings { inward: true },
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal,
+            },
             screen(120, 100),
         )
         .unwrap();
@@ -886,7 +920,10 @@ mod tests {
         let one = draw(
             &[RED, RED],
             0,
-            Layout::Rings { inward: false },
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            },
             screen(40, 40),
         )
         .unwrap();
@@ -954,7 +991,10 @@ mod tests {
             let svg = draw(
                 &colours,
                 0,
-                Layout::Rings { inward: false },
+                Layout::Rings {
+                    inward: false,
+                    widths: RingWidths::Equal,
+                },
                 screen(2000, 2000),
             )
             .unwrap();
@@ -1096,8 +1136,14 @@ mod tests {
         for layout in [
             Layout::Strip,
             Layout::Wheel { hole: 0 },
-            Layout::Rings { inward: false },
-            Layout::Rings { inward: true },
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            },
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal,
+            },
             Layout::Squares { inward: false },
             Layout::Squares { inward: true },
             Layout::Spiral { turns: 5 },

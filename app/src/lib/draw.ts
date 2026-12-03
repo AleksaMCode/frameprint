@@ -42,6 +42,8 @@ export type Layout =
 export interface Shape {
   /** The wheel's hole, as a percentage of its diameter. */
   hole: number;
+  /** Rings that each cover the same area, rather than being as wide. */
+  equalArea: boolean;
   /** How many times the spiral goes round. */
   turns: number;
   /** How long a grid's row is, in seconds. */
@@ -107,13 +109,21 @@ export function wheelPieces(colours: readonly string[]): Piece[] {
  * The discs to paint for rings, in order: each run of equal colours is a
  * disc out to its outer edge (a fraction of the radius), outermost first,
  * so every ring is what shows of its disc and its anti-aliased border sits
- * on the solid disc outside it.
+ * on the solid disc outside it. With `equalArea` a disc holding a share of
+ * the stripes reaches the square root of that share, so every ring covers
+ * the same area, as core's.
  */
-export function ringDiscs(colours: readonly string[]): { radius: number; colour: string }[] {
+export function ringDiscs(
+  colours: readonly string[],
+  equalArea = false,
+): { radius: number; colour: string }[] {
   const n = colours.length;
   return runs(colours)
     .reverse()
-    .map((run) => ({ radius: (run.first + run.length) / n, colour: run.colour }));
+    .map((run) => {
+      const share = (run.first + run.length) / n;
+      return { radius: equalArea ? Math.sqrt(share) : share, colour: run.colour };
+    });
 }
 
 /**
@@ -362,14 +372,19 @@ export function drawWheel(
 }
 
 /**
- * Draws `colours` as rings of equal width centred on the canvas, as large
- * as fits, the first stripe in the middle. The rest stays transparent.
+ * Draws `colours` as rings centred on the canvas, as large as fits, the
+ * first stripe in the middle: of equal width, or of equal area. The rest
+ * stays transparent.
  */
-export function drawRings(context: CanvasRenderingContext2D, colours: readonly string[]): void {
+export function drawRings(
+  context: CanvasRenderingContext2D,
+  colours: readonly string[],
+  equalArea = false,
+): void {
   const { width, height } = context.canvas;
   context.clearRect(0, 0, width, height);
   const outer = Math.min(width, height) / 2;
-  for (const disc of ringDiscs(colours)) {
+  for (const disc of ringDiscs(colours, equalArea)) {
     context.beginPath();
     context.arc(width / 2, height / 2, outer * disc.radius, 0, 2 * Math.PI);
     context.fillStyle = disc.colour;
@@ -493,10 +508,10 @@ export function draw(
       drawGrid(context, colours, shape.durationMs, shape.rowSeconds);
       break;
     case "rings":
-      drawRings(context, colours);
+      drawRings(context, colours, shape.equalArea);
       break;
     case "rings-in":
-      drawRings(context, [...colours].reverse());
+      drawRings(context, [...colours].reverse(), shape.equalArea);
       break;
     case "squares":
       drawSquares(context, colours);

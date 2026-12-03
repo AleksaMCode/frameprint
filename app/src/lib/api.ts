@@ -43,6 +43,8 @@ export interface SaveRequest {
   path: string;
   layout: Layout;
   hole: number;
+  /** Rings that each cover the same area, rather than being as wide. */
+  equalArea: boolean;
   turns: number;
   rowSeconds: number;
   size: string;

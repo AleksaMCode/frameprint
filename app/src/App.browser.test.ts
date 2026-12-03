@@ -623,6 +623,7 @@ describe("the main window", () => {
           path: "C:\\films\\film.png",
           layout: "wheel",
           hole: 20,
+          equalArea: false,
           turns: 5,
           rowSeconds: 300,
           size: "1080x1080",
@@ -643,11 +644,44 @@ describe("the main window", () => {
         path: "C:\\out\\barcode.svg",
         layout: "spiral",
         hole: 20,
+        equalArea: false,
         turns: 8,
         rowSeconds: 300,
         size: "1080x1080",
       },
     });
+  });
+
+  it("draws and saves rings of equal area on request, without rendering again", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000", "#0000ff"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    const ringWidth = page.getByRole("combobox", { name: "Ring width" });
+    await expect.element(ringWidth).not.toBeInTheDocument();
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("rings");
+    await expect.element(ringWidth).toHaveValue("equal");
+
+    // 0.6 of the radius out: past the middle of equal widths (blue), but
+    // inside red's disc of half the area, which reaches √½ ≈ 0.71.
+    await expect.poll(() => pixelAt(0.5, 0.2)).toEqual([0, 0, 255, 255]);
+    await ringWidth.selectOptions("area");
+    await expect.poll(() => pixelAt(0.5, 0.2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.5, 0.05)).toEqual([0, 0, 255, 255]);
+    // Inward too: blue, the last stripe, is the middle disc.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("rings-in");
+    await expect.element(ringWidth).toHaveValue("area");
+    await expect.poll(() => pixelAt(0.5, 0.2)).toEqual([0, 0, 255, 255]);
+    await settle();
+    expect(backend.renders).toHaveLength(2);
+
+    await page.getByRole("button", { name: "PNG" }).click();
+    await expect.element(page.getByText(/^Saved film\.png/)).toBeVisible();
+    expect(backend.sent("save").at(-1)).toMatchObject({
+      request: { layout: "rings-in", equalArea: true },
+    });
+    // Other layouts have no ring size.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("wheel");
+    await expect.element(ringWidth).not.toBeInTheDocument();
   });
 
   it("takes a custom size, used exactly as typed, and refuses one too large", async () => {

@@ -114,6 +114,23 @@ describe("ringDiscs", () => {
     expect(ringDiscs([])).toEqual([]);
   });
 
+  it("reaches the square root of each share for rings of equal area", () => {
+    // As core's SVG: √¾ and √¼ of the radius.
+    expect(ringDiscs([RED, GREEN, GREEN, BLUE], true)).toEqual([
+      { radius: 1, colour: BLUE },
+      { radius: Math.sqrt(0.75), colour: GREEN },
+      { radius: 0.5, colour: RED },
+    ]);
+    // Every ring then covers the same area: π(r₂² − r₁²) is the same.
+    const radii = ringDiscs([RED, GREEN, BLUE, RED, GREEN], true)
+      .map((disc) => disc.radius)
+      .reverse();
+    const areas = radii.map((radius, i) => radius ** 2 - (radii[i - 1] ?? 0) ** 2);
+    for (const area of areas) {
+      expect(area).toBeCloseTo(0.2, 12);
+    }
+  });
+
   it("shows every stripe exactly over its own ring, from the centre out", () => {
     for (const colours of sequences) {
       const discs = ringDiscs(colours);

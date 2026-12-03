@@ -15,7 +15,7 @@ use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::logging;
 use frameprint_core::output::{self, Format};
-use frameprint_core::render::{self, Layout, Size, SizeChoice};
+use frameprint_core::render::{self, Layout, RingWidths, Size, SizeChoice};
 use frameprint_core::trim::{self, TimePoint, Trim};
 use frameprint_core::video::{self, Progress};
 use log::LevelFilter;
@@ -54,6 +54,13 @@ struct Args {
     /// of its diameter [default: 0 for a wheel, 20 for a sunburst]
     #[arg(long, value_name = "0-90", value_parser = clap::value_parser!(u8).range(0..=i64::from(render::MAX_HOLE)))]
     hole: Option<u8>,
+
+    /// How wide each ring is: all as wide, like a tree's (equal), or each
+    /// covering the same area, so every moment of the film weighs the same
+    /// and the outer rings don't take up most of the image (area)
+    /// [default: equal]
+    #[arg(long, value_name = "equal|area")]
+    ring_width: Option<RingWidths>,
 
     /// How many times a spiral goes round [default: 5]
     #[arg(long, value_name = "1-50", value_parser = clap::value_parser!(u8).range(1..=i64::from(render::MAX_TURNS)))]
@@ -212,6 +219,12 @@ fn parse_args(
             "--hole only applies to --layout wheel or sunburst",
         ));
     }
+    if parsed.ring_width.is_some() && !matches!(parsed.layout, Layout::Rings { .. }) {
+        return Err(Args::command().error(
+            ErrorKind::ArgumentConflict,
+            "--ring-width only applies to --layout rings or rings-in",
+        ));
+    }
     if parsed.turns.is_some() && !matches!(parsed.layout, Layout::Spiral { .. }) {
         return Err(Args::command().error(
             ErrorKind::ArgumentConflict,
@@ -279,9 +292,14 @@ impl Args {
     }
 
     /// The layout, with the wheel's and sunburst's hole from --hole, the
-    /// spiral's turns from --turns and the grid's rows from --row-length.
+    /// rings' widths from --ring-width, the spiral's turns from --turns and
+    /// the grid's rows from --row-length.
     fn layout(&self) -> Layout {
         match self.layout {
+            Layout::Rings { inward, .. } => Layout::Rings {
+                inward,
+                widths: self.ring_width.unwrap_or_default(),
+            },
             Layout::Wheel { .. } => Layout::Wheel {
                 hole: self.hole.unwrap_or(0),
             },
@@ -1071,7 +1089,13 @@ mod tests {
             parse(&args)
         };
         let args = rings(&[]).unwrap();
-        assert_eq!(args.layout(), Layout::Rings { inward: false });
+        assert_eq!(
+            args.layout(),
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            }
+        );
         assert_eq!(
             args.image_size(),
             Size {
@@ -1089,7 +1113,13 @@ mod tests {
         // Inward rings are the same size, with the same default stripes.
         let mut inward = vec!["film.mkv", "-o", "out.png", "--layout", "rings-in"];
         let args = parse(&inward).unwrap();
-        assert_eq!(args.layout(), Layout::Rings { inward: true });
+        assert_eq!(
+            args.layout(),
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            }
+        );
         assert_eq!(args.stripe_count(), 540);
         inward.extend_from_slice(&["--hole", "10"]);
         assert_eq!(
@@ -1109,6 +1139,50 @@ mod tests {
                 .contains("only applies to --layout wheel or sunburst"),
             "{err}"
         );
+    }
+
+    #[test]
+    fn rings_can_cover_equal_areas() {
+        let rings = |layout: &str, extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", layout];
+            args.extend_from_slice(extra);
+            parse(&args).map(|args| args.layout())
+        };
+        let area = |inward| Layout::Rings {
+            inward,
+            widths: RingWidths::EqualArea,
+        };
+        assert_eq!(
+            rings("rings", &["--ring-width", "area"]).unwrap(),
+            area(false)
+        );
+        assert_eq!(
+            rings("rings-in", &["--ring-width", "area"]).unwrap(),
+            area(true)
+        );
+        assert_eq!(
+            rings("rings", &["--ring-width", "equal"]).unwrap(),
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            }
+        );
+        assert_eq!(
+            rings("rings", &["--ring-width", "volume"])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::ValueValidation
+        );
+        // Only rings have ring widths.
+        for layout in ["strip", "wheel", "squares", "sunburst"] {
+            let err = rings(layout, &["--ring-width", "area"]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ArgumentConflict, "{layout}");
+            assert!(
+                err.to_string()
+                    .contains("--ring-width only applies to --layout rings or rings-in"),
+                "{err}"
+            );
+        }
     }
 
     #[test]
@@ -1242,6 +1316,7 @@ mod tests {
             output: vec![dir.path().join("out.png")],
             layout: Layout::Strip,
             hole: None,
+            ring_width: None,
             turns: None,
             row_length: None,
             size: None,

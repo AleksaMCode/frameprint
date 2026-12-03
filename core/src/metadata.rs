@@ -16,7 +16,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use crate::barcode::{Barcode, Method, Mode, Options};
-use crate::render::Layout;
+use crate::render::{Layout, RingWidths};
 
 /// A saved barcode's title, program and description.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,8 +133,19 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
         Layout::VerticalStrip => write!(text, " in a vertical strip, top to bottom"),
         Layout::Wheel { hole: 0 } => write!(text, " in a wheel"),
         Layout::Wheel { hole } => write!(text, " in a wheel with a {hole}% hole"),
-        Layout::Rings { inward: false } => write!(text, " in rings from the centre outward"),
-        Layout::Rings { inward: true } => write!(text, " in rings from the edge inward"),
+        Layout::Rings { inward, widths } => write!(
+            text,
+            " in rings{} from the {}",
+            match widths {
+                RingWidths::Equal => "",
+                RingWidths::EqualArea => " of equal area",
+            },
+            if inward {
+                "edge inward"
+            } else {
+                "centre outward"
+            }
+        ),
         Layout::Squares { inward: false } => write!(text, " in squares from the centre outward"),
         Layout::Squares { inward: true } => write!(text, " in squares from the edge inward"),
         Layout::Spiral { turns: 1 } => write!(text, " in a spiral of 1 turn"),
@@ -275,12 +286,25 @@ mod tests {
         );
         assert!(describe(Layout::Wheel { hole: 0 }).contains(" in a wheel, "));
         assert!(
-            describe(Layout::Rings { inward: false })
-                .contains("1 stripe in rings from the centre outward, each")
+            describe(Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            })
+            .contains("1 stripe in rings from the centre outward, each")
         );
         assert!(
-            describe(Layout::Rings { inward: true })
-                .contains("1 stripe in rings from the edge inward, each")
+            describe(Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            })
+            .contains("1 stripe in rings from the edge inward, each")
+        );
+        assert!(
+            describe(Layout::Rings {
+                inward: true,
+                widths: RingWidths::EqualArea
+            })
+            .contains("1 stripe in rings of equal area from the edge inward, each")
         );
         assert!(
             describe(Layout::Squares { inward: false })

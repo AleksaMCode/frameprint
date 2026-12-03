@@ -1170,6 +1170,94 @@ fn inward_rings_png_and_svg_match_golden_files() {
 }
 
 #[test]
+fn equal_area_rings_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "rings-area.mkv");
+    let (output, files) = tools.outputs(
+        &clip,
+        &["rings-area.png", "rings-area.svg"],
+        &[
+            "--layout",
+            "rings",
+            "--ring-width",
+            "area",
+            "--size",
+            "24x24",
+            "--crop",
+            "off",
+        ],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (24, 24));
+    let at = |x: usize, y: usize| pixels[y * 24 + x];
+    // Red and blue each cover half the disc: the border is at 12·√½ ≈ 8.49
+    // from the centre, not at 6, so red reaches 8 pixels out.
+    assert_eq!(at(12, 12), [255, 0, 0, 255]);
+    assert_eq!(at(12, 4), [255, 0, 0, 255]);
+    assert_eq!(at(12, 2), [0, 0, 255, 255]);
+    assert_eq!(at(0, 0), [0, 0, 0, 0]);
+    assert_golden("red-blue-rings-area-24.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    let circles: Vec<&str> = svg.lines().filter(|l| l.starts_with("<circle ")).collect();
+    assert_eq!(
+        circles,
+        [
+            "<circle cx=\"12\" cy=\"12\" r=\"12\" fill=\"#0000ff\"/>",
+            "<circle cx=\"12\" cy=\"12\" r=\"8.485\" fill=\"#ff0000\"/>",
+        ]
+    );
+    assert!(
+        svg.contains("12 stripes in rings of equal area from the centre outward"),
+        "{svg}"
+    );
+    assert_golden("red-blue-rings-area-24.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(rings, 24x24, 12 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn inward_equal_area_rings_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "rings-in-area.mkv");
+    let (_, files) = tools.outputs(
+        &clip,
+        &["rings-in-area.png", "rings-in-area.svg"],
+        &[
+            "--layout",
+            "rings-in",
+            "--ring-width",
+            "area",
+            "--size",
+            "24x24",
+            "--crop",
+            "off",
+        ],
+    );
+    let (_, _, pixels) = decode_rgba(&files[0]);
+    let at = |x: usize, y: usize| pixels[y * 24 + x];
+    // The first second (red) outside, the last (blue) a disc of half the
+    // area in the middle.
+    assert_eq!(at(12, 12), [0, 0, 255, 255]);
+    assert_eq!(at(12, 4), [0, 0, 255, 255]);
+    assert_eq!(at(12, 2), [255, 0, 0, 255]);
+    assert_golden("red-blue-rings-in-area-24.png", &files[0]);
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    assert!(
+        svg.contains("<circle cx=\"12\" cy=\"12\" r=\"8.485\" fill=\"#0000ff\"/>"),
+        "{svg}"
+    );
+    assert!(
+        svg.contains("12 stripes in rings of equal area from the edge inward"),
+        "{svg}"
+    );
+    assert_golden("red-blue-rings-in-area-24.svg", &files[1]);
+}
+
+#[test]
 fn grid_png_and_svg_match_golden_files() {
     let Some(tools) = tools() else { return };
     // 2 seconds in rows of a second: red fills the first row, blue the

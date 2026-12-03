@@ -19,7 +19,7 @@ use crate::metadata::{Metadata, XMP_KEYWORD};
 pub use grid::{
     DEFAULT_ROW_SECONDS, Grid, MAX_ROW_SECONDS, describe_row_length, grid, parse_row_length,
 };
-pub use rings::{ring_order, rings};
+pub use rings::{ring_order, ring_reach, rings};
 pub use skyline::{FLOOR, Heights, skyline};
 pub use spiral::{DEFAULT_TURNS, MAX_TURNS, Spiral, spiral};
 pub use squares::squares;
@@ -70,6 +70,39 @@ pub enum Error {
     },
 }
 
+/// How wide each of the rings is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RingWidths {
+    /// All as wide, like a tree's: the outer rings cover more of the image.
+    #[default]
+    Equal,
+    /// Each covering the same area, so every moment of the film weighs the
+    /// same: thick in the middle, thin at the rim.
+    EqualArea,
+}
+
+impl FromStr for RingWidths {
+    type Err = String;
+
+    /// `equal` or `area`, in any case.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "equal" => Ok(Self::Equal),
+            "area" => Ok(Self::EqualArea),
+            _ => Err(format!("expected equal or area, not {text:?}")),
+        }
+    }
+}
+
+impl fmt::Display for RingWidths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Equal => "equal",
+            Self::EqualArea => "area",
+        })
+    }
+}
+
 /// How the stripes are arranged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
@@ -85,11 +118,14 @@ pub enum Layout {
         /// (0 to [`MAX_HOLE`]).
         hole: u8,
     },
-    /// Rings of equal width, like a tree's: the first stripe in the middle
-    /// and the last at the rim, or the other way round when `inward`.
+    /// Rings like a tree's: the first stripe in the middle and the last at
+    /// the rim, or the other way round when `inward`. Of equal width, or of
+    /// equal area so every stripe covers as much of the image.
     Rings {
         /// Time runs from the rim in to the centre.
         inward: bool,
+        /// How wide each ring is.
+        widths: RingWidths,
     },
     /// Nested frames of equal width, like the rings but square and
     /// following the canvas's shape: the first stripe in the middle and the
@@ -175,8 +211,14 @@ impl FromStr for Layout {
             "strip" => Ok(Self::Strip),
             "strip-vertical" => Ok(Self::VerticalStrip),
             "wheel" => Ok(Self::Wheel { hole: 0 }),
-            "rings" => Ok(Self::Rings { inward: false }),
-            "rings-in" => Ok(Self::Rings { inward: true }),
+            "rings" => Ok(Self::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            }),
+            "rings-in" => Ok(Self::Rings {
+                inward: true,
+                widths: RingWidths::Equal,
+            }),
             "squares" => Ok(Self::Squares { inward: false }),
             "squares-in" => Ok(Self::Squares { inward: true }),
             "spiral" => Ok(Self::Spiral {
@@ -203,8 +245,8 @@ impl fmt::Display for Layout {
             Self::Strip => f.write_str("strip"),
             Self::VerticalStrip => f.write_str("strip-vertical"),
             Self::Wheel { .. } => f.write_str("wheel"),
-            Self::Rings { inward: false } => f.write_str("rings"),
-            Self::Rings { inward: true } => f.write_str("rings-in"),
+            Self::Rings { inward: false, .. } => f.write_str("rings"),
+            Self::Rings { inward: true, .. } => f.write_str("rings-in"),
             Self::Squares { inward: false } => f.write_str("squares"),
             Self::Squares { inward: true } => f.write_str("squares-in"),
             Self::Spiral { .. } => f.write_str("spiral"),
@@ -623,7 +665,13 @@ pub fn draw(
         Layout::Strip => strip(colours, width, height),
         Layout::VerticalStrip => vertical_strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
-        Layout::Rings { inward } => rings(colours, width, height, inward),
+        Layout::Rings { inward, widths } => rings(
+            colours,
+            width,
+            height,
+            inward,
+            widths == RingWidths::EqualArea,
+        ),
         Layout::Squares { inward } => squares(colours, width, height, inward),
         Layout::Spiral { turns } => spiral(colours, width, height, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, width, height, row_seconds),
@@ -828,16 +876,54 @@ mod tests {
     }
 
     #[test]
+    fn ring_widths_parse_and_print() {
+        assert_eq!("equal".parse(), Ok(RingWidths::Equal));
+        assert_eq!(" Area ".parse(), Ok(RingWidths::EqualArea));
+        assert_eq!(RingWidths::default(), RingWidths::Equal);
+        assert!(
+            "width"
+                .parse::<RingWidths>()
+                .unwrap_err()
+                .contains("equal or area")
+        );
+        for widths in [RingWidths::Equal, RingWidths::EqualArea] {
+            assert_eq!(widths.to_string().parse(), Ok(widths));
+        }
+        // Rings named by layout have equal widths; the name ignores them.
+        assert_eq!(
+            "rings".parse(),
+            Ok(Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            })
+        );
+        assert_eq!(
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::EqualArea
+            }
+            .to_string(),
+            "rings-in"
+        );
+    }
+
+    #[test]
     fn layouts_parse_and_print() {
         assert_eq!("strip".parse::<Layout>(), Ok(Layout::Strip));
         assert_eq!(" Wheel ".parse::<Layout>(), Ok(Layout::Wheel { hole: 0 }));
         assert_eq!(
             "RINGS".parse::<Layout>(),
-            Ok(Layout::Rings { inward: false })
+            Ok(Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            })
         );
         assert_eq!(
             "rings-In".parse::<Layout>(),
-            Ok(Layout::Rings { inward: true })
+            Ok(Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            })
         );
         assert_eq!("Spiral".parse::<Layout>(), Ok(Layout::Spiral { turns: 5 }));
         assert_eq!(
@@ -862,15 +948,35 @@ mod tests {
         assert!(Layout::Spiral { turns: 9 }.is_round());
         assert_eq!(Layout::Strip.to_string(), "strip");
         assert_eq!(Layout::Wheel { hole: 30 }.to_string(), "wheel");
-        assert_eq!(Layout::Rings { inward: false }.to_string(), "rings");
-        assert_eq!(Layout::Rings { inward: true }.to_string(), "rings-in");
+        assert_eq!(
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            }
+            .to_string(),
+            "rings"
+        );
+        assert_eq!(
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            }
+            .to_string(),
+            "rings-in"
+        );
         // Every layout reads back from its name, a wheel without its hole.
         for layout in [
             Layout::Strip,
             Layout::VerticalStrip,
             Layout::Wheel { hole: 0 },
-            Layout::Rings { inward: false },
-            Layout::Rings { inward: true },
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            },
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal,
+            },
             Layout::Squares { inward: false },
             Layout::Squares { inward: true },
             Layout::Spiral { turns: 5 },
@@ -884,7 +990,13 @@ mod tests {
         assert_eq!(Layout::default(), Layout::Strip);
         assert!(!Layout::Strip.is_round());
         assert!(Layout::Wheel { hole: 0 }.is_round());
-        assert!(Layout::Rings { inward: true }.is_round());
+        assert!(
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            }
+            .is_round()
+        );
         assert_eq!(
             " SkyLine".parse::<Layout>(),
             Ok(Layout::Skyline { mirrored: false })
@@ -912,11 +1024,31 @@ mod tests {
         let wheel_image = draw(&colours, 0, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
         assert_eq!(wheel_image, wheel(&colours, 9, 9, 20).unwrap());
         assert!(wheel_image.has_alpha());
-        let rings_image = draw(&colours, 0, Layout::Rings { inward: false }, 9, 9).unwrap();
-        assert_eq!(rings_image, rings(&colours, 9, 9, false).unwrap());
+        let rings_image = draw(
+            &colours,
+            0,
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            },
+            9,
+            9,
+        )
+        .unwrap();
+        assert_eq!(rings_image, rings(&colours, 9, 9, false, false).unwrap());
         assert_eq!(
-            draw(&colours, 0, Layout::Rings { inward: true }, 9, 9).unwrap(),
-            rings(&colours, 9, 9, true).unwrap()
+            draw(
+                &colours,
+                0,
+                Layout::Rings {
+                    inward: true,
+                    widths: RingWidths::Equal
+                },
+                9,
+                9
+            )
+            .unwrap(),
+            rings(&colours, 9, 9, true, false).unwrap()
         );
         assert_eq!(
             draw(&colours, 0, Layout::Squares { inward: true }, 9, 5).unwrap(),

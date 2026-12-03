@@ -5,7 +5,9 @@ use std::path::PathBuf;
 
 use frameprint_core::barcode::{self, Barcode, CropMode, Method, Mode, Options};
 use frameprint_core::dominant;
-use frameprint_core::render::{Layout, MAX_HOLE, MAX_ROW_SECONDS, MAX_TURNS, Size, SizeChoice};
+use frameprint_core::render::{
+    Layout, MAX_HOLE, MAX_ROW_SECONDS, MAX_TURNS, RingWidths, Size, SizeChoice,
+};
 use frameprint_core::trim::{TimePoint, Trim};
 use frameprint_core::video::Progress;
 use serde::{Deserialize, Serialize};
@@ -239,6 +241,10 @@ pub struct SaveRequest {
     /// The wheel's or sunburst's hole, as a percentage of its diameter
     /// (ignored for the other layouts).
     pub hole: u8,
+    /// Whether every ring covers the same area rather than being as wide
+    /// (ignored for the other layouts; equal widths when left out).
+    #[serde(default)]
+    pub equal_area: bool,
     /// How many times the spiral goes round (ignored for the other
     /// layouts).
     pub turns: u8,
@@ -261,6 +267,15 @@ pub struct SaveResult {
 }
 
 impl SaveRequest {
+    /// The rings' widths: of equal area when asked, else equal.
+    const fn ring_widths(&self) -> RingWidths {
+        if self.equal_area {
+            RingWidths::EqualArea
+        } else {
+            RingWidths::Equal
+        }
+    }
+
     /// The layout and size to draw (a vertical strip turns a landscape preset
     /// upright; a custom size is used exactly).
     ///
@@ -292,8 +307,14 @@ impl SaveRequest {
             LayoutChoice::Strip => Layout::Strip,
             LayoutChoice::StripVertical => Layout::VerticalStrip,
             LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
-            LayoutChoice::Rings => Layout::Rings { inward: false },
-            LayoutChoice::RingsIn => Layout::Rings { inward: true },
+            LayoutChoice::Rings => Layout::Rings {
+                inward: false,
+                widths: self.ring_widths(),
+            },
+            LayoutChoice::RingsIn => Layout::Rings {
+                inward: true,
+                widths: self.ring_widths(),
+            },
             LayoutChoice::Squares => Layout::Squares { inward: false },
             LayoutChoice::SquaresIn => Layout::Squares { inward: true },
             LayoutChoice::Spiral => Layout::Spiral { turns: self.turns },
@@ -524,6 +545,33 @@ mod tests {
     }
 
     #[test]
+    fn save_requests_give_rings_of_equal_area_when_asked() {
+        let save =
+            |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
+        for (name, inward) in [("rings", false), ("rings-in", true)] {
+            let area = save(
+                json!({"path": "a.png", "layout": name, "hole": 0, "equalArea": true, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+            );
+            assert_eq!(
+                area.style().unwrap().0,
+                Layout::Rings {
+                    inward,
+                    widths: RingWidths::EqualArea
+                }
+            );
+        }
+        // Left out, the rings are of equal width; other layouts ignore it.
+        let width = save(
+            json!({"path": "a.png", "layout": "rings", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+        );
+        assert!(!width.equal_area);
+        let strip = save(
+            json!({"path": "a.png", "layout": "strip", "hole": 0, "equalArea": true, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+        );
+        assert_eq!(strip.style().unwrap().0, Layout::Strip);
+    }
+
+    #[test]
     fn save_requests_give_a_layout_and_size() {
         let save =
             |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
@@ -554,14 +602,26 @@ mod tests {
         );
         assert_eq!(
             rings.style().unwrap(),
-            (Layout::Rings { inward: false }, Size::UHD_4K)
+            (
+                Layout::Rings {
+                    inward: false,
+                    widths: RingWidths::Equal
+                },
+                Size::UHD_4K
+            )
         );
         let inward = save(
             json!({"path": "a.png", "layout": "rings-in", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "hd"}),
         );
         assert_eq!(
             inward.style().unwrap(),
-            (Layout::Rings { inward: true }, Size::HD)
+            (
+                Layout::Rings {
+                    inward: true,
+                    widths: RingWidths::Equal
+                },
+                Size::HD
+            )
         );
         for (name, inward) in [("squares", false), ("squares-in", true)] {
             let squares = save(

@@ -83,6 +83,7 @@
   // How to show and save it.
   let layout = $state<Layout>("strip");
   let hole = $state(20);
+  let ringWidth = $state<"equal" | "area">("equal");
   let turns = $state(5);
   let rowSeconds = $state(300);
   let size = $state<string>("hd");
@@ -145,7 +146,7 @@
   const advancedValid = $derived(stripesValid && startValid && endValid);
 
   // Re-render when the video or a setting that changes the colours changes
-  // (layout, hole, turns, row length and size only redraw). The run for the old values stops at
+  // (layout, hole, ring width, turns, row length and size only redraw). The run for the old values stops at
   // once, so nothing from it shows; only starting the new one waits a moment,
   // so dragging a slider or typing a number starts one render, not one per
   // step.
@@ -189,6 +190,7 @@
     if (context !== null && result !== null) {
       draw(context, result.colours, layout, {
         hole,
+        equalArea: ringWidth === "area",
         turns,
         rowSeconds,
         durationMs: result.durationMs,
@@ -297,6 +299,7 @@
         path,
         layout,
         hole,
+        equalArea: ringWidth === "area",
         turns,
         rowSeconds,
         size: custom ? `${String(customWidth)}x${String(customHeight)}` : size,
@@ -382,6 +385,17 @@
         <label for="hole">
           Hole <output>{hole}%</output>
           <input id="hole" type="range" min="0" max="90" step="1" bind:value={hole} />
+        </label>
+      {/if}
+      {#if layout === "rings" || layout === "rings-in"}
+        <label
+          title="Equal area: every ring covers as much of the image, so the outer rings, the end of the film or its start, don't take up most of it"
+        >
+          Ring width
+          <select bind:value={ringWidth}>
+            <option value="equal">Equal</option>
+            <option value="area">Equal area</option>
+          </select>
         </label>
       {/if}
       {#if layout === "spiral"}
