@@ -2,12 +2,10 @@
 //! square, with time running outward from the centre or inward from the
 //! edge. The frames follow the canvas's shape, so they fill it edge to edge.
 
-use rayon::prelude::*;
-
 use super::rings::ring_order;
-use super::wheel::{corners_differ, count_f64, slice_of};
-use super::{Error, Image, checked_bytes};
-use crate::colour::{LinearRgb, Srgb8};
+use super::wheel::{corners_differ, count_f64, overlap, paint_by_area, slice_of};
+use super::{Error, Image};
+use crate::colour::Srgb8;
 
 /// The frame the point (`x`, `y`) of a `width` × `height` canvas is in, of
 /// `frames`: its distance from the centre as a fraction of the way to the
@@ -37,35 +35,33 @@ fn frame_at(width: f64, height: f64, x: f64, y: f64, frames: usize) -> usize {
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
 pub fn squares(colours: &[Srgb8], width: u32, height: u32, inward: bool) -> Result<Image, Error> {
-    if colours.is_empty() {
-        return Err(Error::NoColours);
-    }
-    let bytes = checked_bytes(width, height, 3)?;
-    let colours = ring_order(colours, inward);
-    let linear: Vec<LinearRgb> = colours.iter().map(|colour| colour.to_linear()).collect();
+    let colours = &*ring_order(colours, inward);
     let frames = Frames {
         width: f64::from(width),
         height: f64::from(height),
         count: colours.len(),
     };
-    let row_bytes = usize::try_from(width).unwrap_or(usize::MAX) * 3;
-    let mut data = vec![0_u8; bytes];
-    data.par_chunks_mut(row_bytes)
-        .zip(0..height)
-        .for_each(|(row, y)| {
-            for (pixel, x) in row.as_chunks_mut::<3>().0.iter_mut().zip(0..width) {
-                let colour = frames.pixel(&colours, &linear, f64::from(x), f64::from(y));
-                *pixel = [colour.r, colour.g, colour.b];
-            }
-        });
-    Ok(Image {
+    paint_by_area(
+        colours,
         width,
         height,
-        data,
-        dpi: None,
-        alpha: false,
-        metadata: None,
-    })
+        |x, y| frames.near_an_edge(x, y),
+        |x, y| Some(frames.at(x, y)),
+        &|left, top, add| frames.cover(left, top, add),
+    )
+    .map(opaque)
+}
+
+/// `image` without its alpha channel: for a layout that covers every pixel,
+/// so it is saved as RGB like a strip.
+fn opaque(mut image: Image) -> Image {
+    let pixels = image.data.len() / 4;
+    for pixel in 0..pixels {
+        image.data.copy_within(pixel * 4..pixel * 4 + 3, pixel * 3);
+    }
+    image.data.truncate(pixels * 3);
+    image.alpha = false;
+    image
 }
 
 /// The nested frames on a canvas, in pixels.
@@ -85,60 +81,53 @@ impl Frames {
         frame_at(self.width, self.height, x, y, self.count)
     }
 
-    /// The colour of the pixel whose top-left corner is (`left`, `top`):
-    /// its frame's, or, where frames meet in it, theirs mixed by area.
-    fn pixel(&self, colours: &[Srgb8], linear: &[LinearRgb], left: f64, top: f64) -> Srgb8 {
-        let (x, y) = (left + 0.5_f64, top + 0.5_f64);
-        let frame = self.at(x, y);
-        if !self.near_an_edge(x, y) {
-            return colours.get(frame).copied().unwrap_or_default();
-        }
+    /// Reports each frame's share of the pixel whose top-left corner is
+    /// (`left`, `top`). Everything out to a frame's outer border is a
+    /// rectangle centred on the canvas, so a frame's share is the part of
+    /// the pixel inside its outer border less the part inside its inner one.
+    fn cover(&self, left: f64, top: f64, add: &mut dyn FnMut(usize, f64)) {
+        let (right, bottom) = (left + 1.0_f64, top + 1.0_f64);
         // Frames only grow outward, and a point's frame is set by its
         // distance from the middle lines, so the pixel holds every frame
         // from that of its nearest point to that of its farthest corner.
         let (half_width, half_height) = (self.width / 2.0_f64, self.height / 2.0_f64);
         let nearest =
             |low: f64, high: f64, middle: f64| (low - middle).max(middle - high).max(0.0_f64);
-        let near = (nearest(left, left + 1.0_f64, half_width) / half_width)
-            .max(nearest(top, top + 1.0_f64, half_height) / half_height);
+        let near = (nearest(left, right, half_width) / half_width)
+            .max(nearest(top, bottom, half_height) / half_height);
         let first = slice_of(near.min(1.0_f64), self.count);
-        let last = [
-            (left, top),
-            (left + 1.0_f64, top),
-            (left, top + 1.0_f64),
-            (left + 1.0_f64, top + 1.0_f64),
-        ]
-        .into_iter()
-        .map(|(x, y)| self.at(x, y))
-        .max()
-        .unwrap_or(frame);
+        let last = [(left, top), (right, top), (left, bottom), (right, bottom)]
+            .into_iter()
+            .map(|(x, y)| self.at(x, y))
+            .max()
+            .unwrap_or(first);
         let count = count_f64(self.count);
-        // The share of the pixel within `reach` of the middle (as a fraction
-        // of the way to the edge): the rectangle that far out, cut to the
-        // pixel.
+        // The share of the pixel within `reach` of the middle, as a fraction
+        // of the way to the edge.
         let inside = |reach: f64| {
-            let overlap = |low: f64, middle: f64, half: f64| {
-                let (from, to) = (middle - reach * half, middle + reach * half);
-                (to.min(low + 1.0_f64) - from.max(low)).max(0.0_f64)
-            };
-            overlap(left, half_width, half_width) * overlap(top, half_height, half_height)
+            overlap(
+                left,
+                right,
+                half_width * (1.0_f64 - reach),
+                half_width * (1.0_f64 + reach),
+            ) * overlap(
+                top,
+                bottom,
+                half_height * (1.0_f64 - reach),
+                half_height * (1.0_f64 + reach),
+            )
         };
-        let mut mixed = LinearRgb::new(0.0_f64, 0.0_f64, 0.0_f64);
         let mut below = inside(count_f64(first) / count);
-        for (index, colour) in linear.iter().enumerate().take(last + 1).skip(first) {
+        for frame in first..=last {
             // The last frame reaches the canvas's edge and on past it.
-            let outer = if index + 1 == self.count {
+            let outer = if frame + 1 == self.count {
                 1.0_f64
             } else {
-                inside(count_f64(index + 1) / count)
+                inside(count_f64(frame + 1) / count)
             };
-            let share = outer - below;
-            mixed.r += share * colour.r;
-            mixed.g += share * colour.g;
-            mixed.b += share * colour.b;
+            add(frame, outer - below);
             below = outer;
         }
-        mixed.to_srgb8()
     }
 
     /// True when the pixel centred at (`x`, `y`) may hold more than one
@@ -159,6 +148,7 @@ impl Frames {
 )]
 mod tests {
     use super::*;
+    use crate::colour::LinearRgb;
 
     const RED: Srgb8 = Srgb8::new(255, 0, 0);
     const GREEN: Srgb8 = Srgb8::new(0, 255, 0);

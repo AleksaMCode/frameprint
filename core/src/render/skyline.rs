@@ -9,7 +9,7 @@
 //! percentiles of the stripes' lightness, so a single flash or white logo
 //! cannot flatten the rest; stripes beyond it are at the floor or the top.
 
-use super::wheel::{count_f64, paint, slice_of};
+use super::wheel::{count_f64, overlap, paint_by_area, slice_of};
 use super::{Error, Image};
 use crate::colour::Srgb8;
 
@@ -77,9 +77,10 @@ fn percentile(sorted: &[f64], share: f64) -> f64 {
 /// Draws a skyline (or, `mirrored`, a waveform): stripe `i` of `n` is a bar
 /// from `i / n` to `(i + 1) / n` of the width, as in a strip, with the height
 /// [`Heights`] gives it, standing on the bottom edge or centred on the middle
-/// line. The rest is transparent. Pixels crossed by a bar's side or top are
-/// sampled as in a wheel, so tops falling inside a pixel are smooth and bars
-/// thinner than a pixel are mixed.
+/// line. The rest is transparent. A pixel crossed by a bar's side or top
+/// mixes its bars by the exact share of the pixel each covers, which is
+/// also its opacity, so tops falling inside a pixel are smooth and bars
+/// thinner than a pixel all count.
 ///
 /// # Errors
 ///
@@ -87,12 +88,13 @@ fn percentile(sorted: &[f64], share: f64) -> f64 {
 /// outside the limits.
 pub fn skyline(colours: &[Srgb8], width: u32, height: u32, mirrored: bool) -> Result<Image, Error> {
     let skyline = Skyline::new(Heights::new(colours).bars, width, height, mirrored);
-    paint(
+    paint_by_area(
         colours,
         width,
         height,
         |x, y| skyline.near_an_edge(x, y),
         |x, y| skyline.stripe_at(x, y),
+        &|left, top, add| skyline.cover(left, top, add),
     )
 }
 
@@ -171,6 +173,30 @@ impl Skyline {
     /// The stripe at `x`, as [`Skyline::stripe_at`] finds it.
     fn stripe_across(&self, x: f64) -> usize {
         slice_of((x / self.width).clamp(0.0_f64, 1.0_f64), self.bars.len())
+    }
+
+    /// Reports each bar's share of the pixel whose top-left corner is
+    /// (`left`, `top`): the part of the pixel's width in its stripe times
+    /// the part of its height the bar covers.
+    fn cover(&self, left: f64, top: f64, add: &mut dyn FnMut(usize, f64)) {
+        let count = count_f64(self.bars.len());
+        let (right, bottom) = (left + 1.0_f64, top + 1.0_f64);
+        for stripe in self.stripe_across(left)..=self.stripe_across(right) {
+            let across = overlap(
+                left,
+                right,
+                count_f64(stripe) * self.width / count,
+                count_f64(stripe + 1) * self.width / count,
+            );
+            let bar = self.bars.get(stripe).copied().unwrap_or(1.0_f64) * self.height;
+            let (from, to) = if self.mirrored {
+                let (middle, half) = (self.height / 2.0_f64, bar / 2.0_f64);
+                (middle - half, middle + half)
+            } else {
+                (self.height - bar, self.height)
+            };
+            add(stripe, across * overlap(top, bottom, from, to));
+        }
     }
 
     /// The stripe at the point (`x`, `y`), or `None` above (or around) the
@@ -407,6 +433,25 @@ mod tests {
         let image = skyline(&[BLACK, WHITE, BLACK, BLACK], 1, 10, false).unwrap();
         assert_eq!(image.pixel(0, 0), Some(WHITE));
         assert_eq!(image.alpha(0, 0), Some(64));
+    }
+
+    #[test]
+    fn bars_lined_up_with_a_sampling_pattern_are_all_counted() {
+        // 160 alternating bars on 20 pixels: 8 to a pixel, so a 4 × 4
+        // sampling pattern would only ever land on the blue ones. Red is the
+        // lighter, reaching the top; blue stays at the floor. By area, every
+        // top pixel is half covered by red.
+        let colours: Vec<Srgb8> = (0..160)
+            .map(|i| if i % 2 == 0 { RED } else { BLUE })
+            .collect();
+        let image = skyline(&colours, 20, 10, false).unwrap();
+        for x in 0..20 {
+            assert_eq!(image.pixel(x, 0), Some(RED), "column {x}");
+            assert_eq!(image.alpha(x, 0), Some(128), "column {x}");
+            // At the bottom both colours meet.
+            let bottom = image.pixel(x, 9).unwrap();
+            assert!(bottom.r > 0 && bottom.b > 0, "column {x}: {bottom:?}");
+        }
     }
 
     #[test]

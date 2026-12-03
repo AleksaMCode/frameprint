@@ -177,6 +177,93 @@ pub(super) fn paint(
     })
 }
 
+/// Reports the stripes in one pixel: called with a pixel's left and top
+/// edges and a callback taking a stripe and the share of the pixel it
+/// covers (0 to 1).
+pub(super) type Cover<'a> = dyn Fn(f64, f64, &mut dyn FnMut(usize, f64)) + Sync + 'a;
+
+/// Draws a layout whose shapes' share of a pixel can be worked out exactly,
+/// on a `width` × `height` RGBA canvas. A pixel whose centre is not
+/// `near_an_edge` takes the colour of the stripe `stripe_at` its centre
+/// (transparent for `None`). Any other pixel mixes the stripes `cover`
+/// reports in linear light, each by the share of the pixel it covers, and
+/// that coverage becomes its opacity. Unlike sampling on a fixed pattern,
+/// every stripe counts, however thin, and none can be picked out or
+/// dropped by lining up with the pattern; a border along a pixel's edge
+/// stays sharp.
+pub(super) fn paint_by_area(
+    colours: &[Srgb8],
+    width: u32,
+    height: u32,
+    near_an_edge: impl Fn(f64, f64) -> bool + Sync,
+    stripe_at: impl Fn(f64, f64) -> Option<usize> + Sync,
+    cover: &Cover<'_>,
+) -> Result<Image, Error> {
+    if colours.is_empty() {
+        return Err(Error::NoColours);
+    }
+    let bytes = checked_bytes(width, height, 4)?;
+    let linear: Vec<LinearRgb> = colours.iter().map(|colour| colour.to_linear()).collect();
+    let row_bytes = usize::try_from(width).unwrap_or(usize::MAX) * 4;
+    let mut data = vec![0_u8; bytes];
+    data.par_chunks_mut(row_bytes)
+        .zip(0..height)
+        .for_each(|(row, y)| {
+            for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(0..width) {
+                let (left, top) = (f64::from(x), f64::from(y));
+                let (centre_x, centre_y) = (left + 0.5_f64, top + 0.5_f64);
+                *pixel = if near_an_edge(centre_x, centre_y) {
+                    mix(&linear, left, top, cover)
+                } else {
+                    stripe_at(centre_x, centre_y)
+                        .and_then(|stripe| colours.get(stripe))
+                        .map_or([0; 4], |c| [c.r, c.g, c.b, u8::MAX])
+                };
+            }
+        });
+    Ok(Image {
+        width,
+        height,
+        data,
+        dpi: None,
+        alpha: true,
+        metadata: None,
+    })
+}
+
+/// The RGBA value of the pixel at (`left`, `top`): the stripes `cover`
+/// reports, mixed by their shares, with their total share as opacity.
+fn mix(linear: &[LinearRgb], left: f64, top: f64, cover: &Cover<'_>) -> [u8; 4] {
+    let mut sum = LinearRgb::new(0.0_f64, 0.0_f64, 0.0_f64);
+    let mut covered = 0.0_f64;
+    cover(left, top, &mut |stripe, share| {
+        if let Some(colour) = linear.get(stripe)
+            && share > 0.0_f64
+        {
+            sum.r += share * colour.r;
+            sum.g += share * colour.g;
+            sum.b += share * colour.b;
+            covered += share;
+        }
+    });
+    if covered <= 0.0_f64 {
+        return [0; 4];
+    }
+    let colour = LinearRgb::new(sum.r / covered, sum.g / covered, sum.b / covered).to_srgb8();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the coverage is clamped to 0 to 1, so the product is 0 to 255"
+    )]
+    let alpha = (covered.min(1.0_f64) * 255.0_f64).round() as u8;
+    [colour.r, colour.g, colour.b, alpha]
+}
+
+/// The length of the overlap of `low..high` and `from..to`, 0 if none.
+pub(super) fn overlap(low: f64, high: f64, from: f64, to: f64) -> f64 {
+    (high.min(to) - low.max(from)).max(0.0_f64)
+}
+
 /// True when the pixel centred at (`x`, `y`) may hold more than one stripe
 /// or an edge: its corners and centre do not all fall in the same stripe (or
 /// all outside), by `stripe_at`. A stripe thinner than a pixel and wholly

@@ -3,7 +3,7 @@
 //! number of rows shows how long the film is; the last row ends where the
 //! film does.
 
-use super::wheel::{paint, slice_of};
+use super::wheel::{count_f64, overlap, paint_by_area, slice_of};
 use super::{Error, Image};
 use crate::colour::Srgb8;
 
@@ -112,6 +112,40 @@ impl Grid {
                 != self.stripe_at(right.min(self.width - slack), y, stripes)
     }
 
+    /// Reports each stripe's share of the pixel whose top-left corner is
+    /// (`left`, `top`), of `stripes`: in every row crossing the pixel, the
+    /// part of its height the row covers times the part of its width the
+    /// stripe fills there.
+    fn cover(&self, left: f64, top: f64, stripes: usize, add: &mut dyn FnMut(usize, f64)) {
+        let (right, bottom) = (left + 1.0_f64, top + 1.0_f64);
+        let count = count_f64(stripes);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a row number: not negative, and rows past the last are skipped"
+        )]
+        let first_row = (top / self.pitch).floor().max(0.0_f64) as u32;
+        for row in first_row..self.rows {
+            let row_top = self.row_top(row);
+            if row_top >= bottom {
+                break;
+            }
+            let down = overlap(top, bottom, row_top, row_top + self.row_height());
+            let (row_start, row_end) = self.row_shares(row);
+            let share_at = |x: f64| (f64::from(row) + x / self.width) / self.film_rows;
+            let (from, to) = (share_at(left).max(row_start), share_at(right).min(row_end));
+            if down <= 0.0_f64 || to <= from {
+                continue;
+            }
+            for stripe in slice_of(from, stripes)..=slice_of(to, stripes) {
+                let start = count_f64(stripe) / count;
+                let end = (count_f64(stripe + 1) / count).min(row_end);
+                let across = overlap(left, right, self.x_of(row, start), self.x_of(row, end));
+                add(stripe, across * down);
+            }
+        }
+    }
+
     /// The top of row `row`.
     pub fn row_top(&self, row: u32) -> f64 {
         f64::from(row) * self.pitch
@@ -140,8 +174,10 @@ impl Grid {
 /// top to bottom, filling the `width` × `height` canvas with a thin gap
 /// between rows. Stripes are equal slices of the film's `duration_ms`, so a
 /// stripe can run on from the end of one row to the start of the next. The
-/// gaps and the rest of the last row are transparent; edges are smoothed as
-/// in a wheel.
+/// gaps and the rest of the last row are transparent. A pixel crossed by an
+/// edge mixes its stripes by the exact share of the pixel each covers, which
+/// is also its opacity, so edges are smooth and stripes or rows thinner than
+/// a pixel all count.
 ///
 /// # Errors
 ///
@@ -155,12 +191,13 @@ pub fn grid(
     row_seconds: u32,
 ) -> Result<Image, Error> {
     let grid = Grid::new(width, height, row_seconds, duration_ms);
-    paint(
+    paint_by_area(
         colours,
         width,
         height,
         |x, y| grid.near_an_edge(x, y, colours.len()),
         |x, y| grid.stripe_at(x, y, colours.len()),
+        &|left, top, add| grid.cover(left, top, colours.len(), add),
     )
 }
 
@@ -343,6 +380,24 @@ mod tests {
         assert!(!g.near_an_edge(10.5, 0.5, 2));
         assert!(!g.near_an_edge(10.5, 77.5, 2));
         assert!(g.near_an_edge(10.5, 18.5, 2));
+    }
+
+    #[test]
+    fn stripes_lined_up_with_a_sampling_pattern_are_all_counted() {
+        // 160 alternating stripes in one row 20 pixels wide: 8 to a pixel,
+        // so a 4 × 4 sampling pattern would only ever land on the blue ones.
+        // By area, every pixel is exactly half each, and fully covered.
+        let colours: Vec<Srgb8> = (0..160)
+            .map(|i| if i % 2 == 0 { RED } else { BLUE })
+            .collect();
+        let image = grid(&colours, 1_000, 20, 10, 1).unwrap();
+        let half = crate::colour::LinearRgb::new(0.5, 0.0, 0.5).to_srgb8();
+        for y in 0..10 {
+            for x in 0..20 {
+                assert_eq!(image.pixel(x, y), Some(half), "pixel ({x}, {y})");
+                assert_eq!(image.alpha(x, y), Some(255), "pixel ({x}, {y})");
+            }
+        }
     }
 
     #[test]
