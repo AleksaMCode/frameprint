@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, escape};
-use crate::render::{Error, Geometry, Grid, Layout, Size, Spiral, check_size, ring_order};
+use crate::render::{Error, Geometry, Grid, Heights, Layout, Size, Spiral, check_size, ring_order};
 
 /// Draws the stripes of a film `duration_ms` long in `layout` as an SVG
 /// document of `size`. With a print resolution the document's size is given
@@ -41,6 +41,7 @@ pub fn draw(
         Layout::Squares { inward } => squares(&ring_order(colours, inward), size),
         Layout::Spiral { turns } => spiral(colours, size, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, size, row_seconds),
+        Layout::Skyline { mirrored } => skyline(colours, size, mirrored),
     })
 }
 
@@ -125,6 +126,41 @@ fn strip(colours: &[Srgb8], size: Size) -> String {
         );
     }
     svg.push_str("</svg>\n");
+    svg
+}
+
+/// A skyline (or, `mirrored`, a waveform): as a strip, one unit per stripe
+/// across, but the drawing is the image's height in pixels tall, so each
+/// bar's height (from [`Heights`]) keeps its precision on a large print.
+/// Equal colours have equal heights, so runs of equal colours are still one
+/// bar. Edges are crisp, as in the strip, so neighbouring bars never show a
+/// hairline gap.
+fn skyline(colours: &[Srgb8], size: Size, mirrored: bool) -> String {
+    let bars = Heights::new(colours).bars;
+    let full = f64::from(size.height);
+    let mut svg = header(
+        size,
+        &format!("0 0 {} {}", colours.len(), size.height),
+        " preserveAspectRatio=\"none\" shape-rendering=\"crispEdges\"",
+    );
+    for (first, length, colour) in runs(colours) {
+        let bar = bars.get(first).copied().unwrap_or(1.0_f64) * full;
+        let top = if mirrored {
+            (full - bar) / 2.0_f64
+        } else {
+            full - bar
+        };
+        let _ = writeln!(
+            svg,
+            "<rect x=\"{first}\" y=\"{}\" width=\"{length}\" height=\"{}\" fill=\"{colour}\"/>",
+            num(top),
+            num(bar)
+        );
+    }
+    svg.push_str(
+        "</svg>
+",
+    );
     svg
 }
 
@@ -469,6 +505,47 @@ mod tests {
              <rect x=\"0\" width=\"2\" height=\"1\" fill=\"#ff0000\"/>\n\
              <rect x=\"2\" width=\"1\" height=\"1\" fill=\"#0000ff\"/>\n\
              </svg>\n"
+        );
+    }
+
+    #[test]
+    fn a_skyline_is_bars_of_scaled_heights_standing_on_the_bottom() {
+        let black = Srgb8::new(0, 0, 0);
+        let white = Srgb8::new(255, 255, 255);
+        let svg = draw(
+            &[black, black, white],
+            0,
+            Layout::Skyline { mirrored: false },
+            screen(300, 200),
+        )
+        .unwrap();
+        assert!(
+            svg.contains("viewBox=\"0 0 3 200\" preserveAspectRatio=\"none\""),
+            "{svg}"
+        );
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+        // Black at the floor (3% of 200), merged into one bar; white full.
+        assert_eq!(
+            rects,
+            [
+                "<rect x=\"0\" y=\"194\" width=\"2\" height=\"6\" fill=\"#000000\"/>",
+                "<rect x=\"2\" y=\"0\" width=\"1\" height=\"200\" fill=\"#ffffff\"/>",
+            ]
+        );
+        let waveform = draw(
+            &[black, white],
+            0,
+            Layout::Skyline { mirrored: true },
+            screen(300, 200),
+        )
+        .unwrap();
+        assert!(
+            waveform.contains("<rect x=\"0\" y=\"97\" width=\"1\" height=\"6\" fill=\"#000000\"/>"),
+            "{waveform}"
+        );
+        assert!(
+            waveform
+                .contains("<rect x=\"1\" y=\"0\" width=\"1\" height=\"200\" fill=\"#ffffff\"/>")
         );
     }
 

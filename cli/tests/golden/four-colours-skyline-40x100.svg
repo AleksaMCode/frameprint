@@ -1,0 +1,24 @@
+<!-- Made with frameprint 0.1.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="40" height="100" viewBox="0 0 4 100" preserveAspectRatio="none" shape-rendering="crispEdges">
+<title>four</title>
+<desc>A movie barcode of four.mkv (0:04): 4 stripes in a skyline, heights scaled to the film's lightness (0.45 to 1.00), each the average colour of its frames, from every frame, not cropped.</desc>
+<metadata>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">four</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of four.mkv (0:04): 4 stripes in a skyline, heights scaled to the film's lightness (0.45 to 1.00), each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></dc:description>
+   <exif:UserComment><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of four.mkv (0:04): 4 stripes in a skyline, heights scaled to the film's lightness (0.45 to 1.00), each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></exif:UserComment>
+   <xmp:CreatorTool>frameprint 0.1.0</xmp:CreatorTool>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+</metadata>
+<rect x="0" y="65.856" width="1" height="34.144" fill="#ff0000"/>
+<rect x="1" y="23.642" width="1" height="76.358" fill="#00ff00"/>
+<rect x="2" y="97" width="1" height="3" fill="#0000ff"/>
+<rect x="3" y="0" width="1" height="100" fill="#ffffff"/>
+</svg>

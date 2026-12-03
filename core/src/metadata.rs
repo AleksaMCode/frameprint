@@ -143,6 +143,16 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
             " in a grid of {} rows",
             crate::render::describe_row_length(row_seconds)
         ),
+        Layout::Skyline { mirrored } => {
+            let heights = crate::render::Heights::new(&barcode.colours);
+            write!(
+                text,
+                " in a {}, heights scaled to the film's lightness ({:.2} to {:.2})",
+                if mirrored { "waveform" } else { "skyline" },
+                heights.darkest,
+                heights.brightest
+            )
+        }
     };
     let _ = match options.method {
         Method::Average => write!(text, ", each the average colour of its frames"),
@@ -275,6 +285,18 @@ mod tests {
                 .contains("1 stripe in squares from the edge inward, each")
         );
         assert!(describe(Layout::Spiral { turns: 5 }).contains(" in a spiral of 5 turns, each"));
+        // The colour is #010203, lightness about 0.08.
+        assert!(
+            describe(Layout::Skyline { mirrored: false }).contains(
+                "1 stripe in a skyline, heights scaled to the film's lightness (0.08 to 0.08), each"
+            ),
+            "{}",
+            describe(Layout::Skyline { mirrored: false })
+        );
+        assert!(
+            describe(Layout::Skyline { mirrored: true })
+                .contains(" in a waveform, heights scaled to the film's lightness (")
+        );
         assert!(describe(Layout::Spiral { turns: 1 }).contains(" in a spiral of 1 turn, each"));
         assert!(
             describe(Layout::Grid { row_seconds: 300 })

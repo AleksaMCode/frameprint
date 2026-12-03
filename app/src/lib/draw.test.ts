@@ -2,9 +2,12 @@ import { describe, expect, it } from "vitest";
 import {
   bandPieces,
   gridRows,
+  lightness,
   parseHex,
   ringDiscs,
   runs,
+  SKYLINE_FLOOR,
+  skylineHeights,
   stripeForColumn,
   turnOfShare,
   wheelPieces,
@@ -177,5 +180,47 @@ describe("parseHex", () => {
   it("reads #rrggbb", () => {
     expect(parseHex("#ff8000")).toEqual([255, 128, 0]);
     expect(parseHex("#000000")).toEqual([0, 0, 0]);
+  });
+});
+
+describe("lightness", () => {
+  it("is Oklab lightness, as core computes it", () => {
+    expect(lightness("#000000")).toBe(0);
+    expect(lightness("#ffffff")).toBeCloseTo(1, 6);
+    // Values from core's Srgb8::to_oklab.
+    expect(lightness("#ff0000")).toBeCloseTo(0.627955, 5);
+    expect(lightness("#0000ff")).toBeCloseTo(0.452014, 5);
+    expect(lightness("#010203")).toBeCloseTo(0.082309, 5);
+  });
+});
+
+describe("skylineHeights", () => {
+  it("spans the floor to the top between the darkest and brightest", () => {
+    const [black, grey, white] = skylineHeights(["#000000", "#777777", "#ffffff"]);
+    expect(black).toBeCloseTo(SKYLINE_FLOOR, 9);
+    expect(white).toBeCloseTo(1, 9);
+    expect(grey).toBeCloseTo(SKYLINE_FLOOR + (1 - SKYLINE_FLOOR) * lightness("#777777"), 6);
+  });
+
+  it("is scaled to the film, not to black and white", () => {
+    expect(skylineHeights(["#141414", "#3c3c3c", "#141414"])).toEqual([
+      SKYLINE_FLOOR,
+      1,
+      SKYLINE_FLOOR,
+    ]);
+  });
+
+  it("keeps a flash from flattening the rest", () => {
+    const colours: string[] = Array.from({ length: 99 }, (_, i) =>
+      i % 2 === 0 ? "#000000" : "#777777",
+    );
+    colours.push("#ffffff");
+    const heights = skylineHeights(colours);
+    expect([heights[0], heights[1], heights[99]]).toEqual([SKYLINE_FLOOR, 1, 1]);
+  });
+
+  it("makes equally light stripes full height", () => {
+    expect(skylineHeights(["#ff0000", "#ff0000"])).toEqual([1, 1]);
+    expect(skylineHeights([])).toEqual([]);
   });
 });

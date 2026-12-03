@@ -166,7 +166,9 @@ fn help_flag_prints_usage() {
     assert!(text.contains("Usage: frameprint-cli"), "{text}");
     assert!(text.contains("--output <FILE>"), "{text}");
     assert!(
-        text.contains("--layout <strip|wheel|rings|rings-in|squares|squares-in|spiral|grid>"),
+        text.contains(
+            "--layout <strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform>"
+        ),
         "{text}"
     );
     assert!(text.contains("--turns <1-50>"), "{text}");
@@ -1345,6 +1347,92 @@ fn test_pattern_squares_match_golden_files() {
     assert_eq!((width, height), (61, 47));
     assert_golden("testsrc2-squares-61x47.png", &files[0]);
     assert_golden("testsrc2-squares-61x47.svg", &files[1]);
+}
+
+#[test]
+fn skyline_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // Red, lime, blue and white: blue is the darkest, so at the floor (3% of
+    // 100 pixels), white the brightest, so full height, and red and lime in
+    // between by their lightness.
+    let clip = four_colours(&tools);
+    let (output, files) = tools.outputs(
+        &clip,
+        &["skyline.png", "skyline.svg"],
+        &[
+            "--layout",
+            "skyline",
+            "--size",
+            "40x100",
+            "--stripes",
+            "4",
+            "--crop",
+            "off",
+        ],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (40, 100));
+    let at = |x: usize, y: usize| pixels[y * 40 + x];
+    // The bottom row is every colour in turn, the top row only white.
+    assert_eq!(at(5, 99), [255, 0, 0, 255]);
+    assert_eq!(at(15, 99), [0, 255, 0, 255]);
+    assert_eq!(at(25, 99), [0, 0, 255, 255]);
+    assert_eq!(at(35, 99), [255, 255, 255, 255]);
+    assert_eq!(at(35, 0), [255, 255, 255, 255]);
+    for x in [5, 15, 25] {
+        assert_eq!(at(x, 0)[3], 0, "{x}");
+    }
+    // Lime is taller than red, red taller than blue.
+    let top = |x: usize| (0..100).find(|&y| at(x, y)[3] > 0).unwrap();
+    assert!(
+        top(15) < top(5) && top(5) < top(25),
+        "{} {} {}",
+        top(15),
+        top(5),
+        top(25)
+    );
+    assert_golden("four-colours-skyline-40x100.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    assert!(
+        svg.contains(
+            "4 stripes in a skyline, heights scaled to the film's lightness (0.45 to 1.00)"
+        ),
+        "{svg}"
+    );
+    assert_eq!(svg.lines().filter(|l| l.starts_with("<rect ")).count(), 4);
+    assert!(
+        svg.contains("<rect x=\"2\" y=\"97\" width=\"1\" height=\"3\" fill=\"#0000ff\"/>"),
+        "{svg}"
+    );
+    assert_golden("four-colours-skyline-40x100.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(skyline, 40x100, 4 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn test_pattern_waveform_matches_golden_files() {
+    let Some(tools) = tools() else { return };
+    // More stripes than pixels on an odd size, so bars are mixed and their
+    // tops fall inside pixels.
+    let clip = test_pattern(&tools);
+    let (_, files) = tools.outputs(
+        &clip,
+        &["pattern.png", "pattern.svg"],
+        &["--layout", "waveform", "--size", "61x47", "--stripes", "80"],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (61, 47));
+    // The middle row is covered all along; the bars are mirrored.
+    assert!((0..61).all(|x| pixels[23 * 61 + x][3] == 255));
+    for x in 0..61 {
+        assert_eq!(pixels[x][3], pixels[46 * 61 + x][3], "{x}");
+    }
+    assert_golden("testsrc2-waveform-61x47.png", &files[0]);
+    assert_golden("testsrc2-waveform-61x47.svg", &files[1]);
 }
 
 #[test]

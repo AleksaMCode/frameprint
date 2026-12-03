@@ -5,7 +5,9 @@
 // rings-in, from the rim inward), and squares the same as frames in the
 // canvas's shape; a spiral's stripes each cover the same
 // length of its band, which coils clockwise outward from 12 o'clock; a
-// grid's rows each hold the same length of time, read like text.
+// grid's rows each hold the same length of time, read like text; a skyline
+// is the strip with each stripe a bar as tall as it is light, scaled to the
+// film, standing on the bottom or (waveform) mirrored about the middle.
 
 /** A run of equal neighbouring stripes. */
 export interface Run {
@@ -22,7 +24,16 @@ export interface Piece {
 }
 
 export type Layout =
-  "strip" | "wheel" | "rings" | "rings-in" | "squares" | "squares-in" | "spiral" | "grid";
+  | "strip"
+  | "wheel"
+  | "rings"
+  | "rings-in"
+  | "squares"
+  | "squares-in"
+  | "spiral"
+  | "grid"
+  | "skyline"
+  | "waveform";
 
 /** The settings that only some layouts use. */
 export interface Shape {
@@ -134,6 +145,77 @@ export function turnOfShare(share: number, turns: number): number {
 export function parseHex(colour: string): [number, number, number] {
   const value = Number.parseInt(colour.slice(1), 16);
   return [(value >> 16) & 0xff, (value >> 8) & 0xff, value & 0xff];
+}
+
+/** The lowest skyline bar, as a share of the full height, as in core. */
+export const SKYLINE_FLOOR = 0.03;
+
+/** sRGB channel (0 to 255) to linear light, as core decodes it. */
+function linear(channel: number): number {
+  const encoded = channel / 255;
+  return encoded <= 0.04045 ? encoded / 12.92 : ((encoded + 0.055) / 1.055) ** 2.4;
+}
+
+/** The Oklab lightness of `#rrggbb`, 0 (black) to 1 (white), as in core. */
+export function lightness(colour: string): number {
+  const [r, g, b] = parseHex(colour).map(linear) as [number, number, number];
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+}
+
+/**
+ * Each stripe's bar in a skyline, as a share of the full height: its
+ * lightness placed between the 2nd and 98th percentiles of them all
+ * (nearest rank), from `SKYLINE_FLOOR` to 1, as core's `Heights`. All full
+ * height when every stripe is equally light.
+ */
+export function skylineHeights(colours: readonly string[]): number[] {
+  const light = colours.map(lightness);
+  const sorted = [...light].sort((a, b) => a - b);
+  const percentile = (share: number): number =>
+    sorted[Math.round(share * Math.max(0, sorted.length - 1))] ?? 0;
+  const darkest = percentile(0.02);
+  const range = percentile(0.98) - darkest;
+  return light.map((value) =>
+    range > 0
+      ? SKYLINE_FLOOR + (1 - SKYLINE_FLOOR) * Math.min(1, Math.max(0, (value - darkest) / range))
+      : 1,
+  );
+}
+
+/**
+ * Draws `colours` as a skyline filling the canvas: each column shows the
+ * stripe a strip would, as a bar of its height standing on the bottom edge,
+ * or centred on the middle line when `mirrored` (a waveform). A bar's end
+ * inside a pixel is drawn partly transparent, so tops are smooth.
+ */
+export function drawSkyline(
+  context: CanvasRenderingContext2D,
+  colours: readonly string[],
+  mirrored: boolean,
+): void {
+  const { width, height } = context.canvas;
+  context.clearRect(0, 0, width, height);
+  if (colours.length === 0 || width === 0 || height === 0) {
+    return;
+  }
+  const image = context.createImageData(width, height);
+  const parsed = colours.map(parseHex);
+  const heights = skylineHeights(colours);
+  for (let x = 0; x < width; x += 1) {
+    const stripe = stripeForColumn(x, width, colours.length);
+    const [r, g, b] = parsed[stripe] ?? [0, 0, 0];
+    const bar = (heights[stripe] ?? 1) * height;
+    const top = mirrored ? (height - bar) / 2 : height - bar;
+    const bottom = top + bar;
+    for (let y = Math.max(0, Math.floor(top)); y < Math.min(height, Math.ceil(bottom)); y += 1) {
+      const cover = Math.min(y + 1, bottom) - Math.max(y, top);
+      image.data.set([r, g, b, Math.round(cover * 255)], (y * width + x) * 4);
+    }
+  }
+  context.putImageData(image, 0, 0);
 }
 
 /** Draws `colours` as a strip filling the canvas, crisp at every column. */
@@ -329,6 +411,12 @@ export function draw(
       break;
     case "squares-in":
       drawSquares(context, [...colours].reverse());
+      break;
+    case "skyline":
+      drawSkyline(context, colours, false);
+      break;
+    case "waveform":
+      drawSkyline(context, colours, true);
       break;
     case "strip":
       drawStrip(context, colours);

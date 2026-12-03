@@ -281,6 +281,18 @@ describe("the main window", () => {
     await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([0, 0, 255, 255]);
     expect(pixelAt(0, 0)).toEqual([255, 0, 0, 255]);
 
+    // A skyline takes the size's shape: red, the lighter, is full height;
+    // blue, the darker, a sliver on the bottom edge. A waveform centres them.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("skyline");
+    await expect.poll(() => pixelAt(0.75, 0.5)[3]).toBe(0);
+    expect(shape()).toBe(1.78);
+    expect(pixelAt(0.25, 0.02)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.75, 0.995)).toEqual([0, 0, 255, 255]);
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("waveform");
+    await expect.poll(() => pixelAt(0.75, 0.5)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0.75, 0.995)[3]).toBe(0);
+    expect(pixelAt(0.25, 0.995)).toEqual([255, 0, 0, 255]);
+
     // A spiral of 5 turns (pitch a twelfth of the side): straight down, the
     // first coil is red and the last blue; straight up past its end, clear.
     await page.getByRole("combobox", { name: "Shape" }).selectOptions("spiral");
@@ -678,6 +690,8 @@ describe("the main window", () => {
       ["squares-in", "Squares · from the edge in"],
       ["spiral", "Spiral · coiled from the centre"],
       ["grid", "Grid · rows read like text"],
+      ["skyline", "Skyline · bars as tall as they're light"],
+      ["waveform", "Waveform · the skyline mirrored"],
     ]);
 
     // Tab from the colour settings lands on it, then on the closed Advanced

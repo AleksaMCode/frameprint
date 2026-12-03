@@ -35,6 +35,8 @@
     { value: "squares-in", label: "Squares · from the edge in" },
     { value: "spiral", label: "Spiral · coiled from the centre" },
     { value: "grid", label: "Grid · rows read like text" },
+    { value: "skyline", label: "Skyline · bars as tall as they're light" },
+    { value: "waveform", label: "Waveform · the skyline mirrored" },
   ];
 
   const ROW_LENGTHS = [
@@ -100,9 +102,16 @@
     error: (message) => (error = message),
   });
 
-  // Round layouts are square; the strip, squares and the grid take the
-  // size's shape.
-  const FILLING: readonly Layout[] = ["strip", "squares", "squares-in", "grid"];
+  // Round layouts are square; the strip, squares, the grid and the skylines
+  // take the size's shape.
+  const FILLING: readonly Layout[] = [
+    "strip",
+    "squares",
+    "squares-in",
+    "grid",
+    "skyline",
+    "waveform",
+  ];
   const ratio = $derived(FILLING.includes(layout) ? (RATIOS[size] ?? 16 / 9) : 1);
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
   const startValid = $derived(isTimeOrEmpty(start));

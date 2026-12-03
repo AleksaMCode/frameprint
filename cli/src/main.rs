@@ -37,12 +37,14 @@ struct Args {
     /// circle, clockwise from 12 o'clock (wheel), as rings of equal width
     /// like a tree's, from the centre outward (rings) or from the edge inward
     /// (rings-in), as nested frames in the image's shape, outward (squares)
-    /// or inward (squares-in), coiled from the middle outward (spiral), or in
-    /// rows of a fixed length of time, read like text (grid).
+    /// or inward (squares-in), coiled from the middle outward (spiral), in
+    /// rows of a fixed length of time, read like text (grid), or as bars as
+    /// tall as each stripe is light, scaled to the film, standing on the
+    /// bottom (skyline) or mirrored about the middle (waveform).
     #[arg(
         long,
         default_value_t = Layout::Strip,
-        value_name = "strip|wheel|rings|rings-in|squares|squares-in|spiral|grid"
+        value_name = "strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform"
     )]
     layout: Layout,
 
@@ -282,8 +284,8 @@ impl Args {
 
     /// Number of stripes: --stripes, or one per pixel of width; for rings
     /// and squares, one per pixel of radius (half the shorter side), as
-    /// thinner rings would only blend together. (A grid's default depends on the film's
-    /// length: see [`Args::grid_stripes`].)
+    /// thinner rings would only blend together. (A grid's default depends
+    /// on the film's length: see [`Args::grid_stripes`].)
     fn stripe_count(&self) -> u32 {
         let size = self.image_size();
         self.stripes.unwrap_or(match self.layout {
@@ -900,6 +902,36 @@ mod tests {
         );
         let err = parse(&["film.mkv", "-o", "out.png", "--turns", "3"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn skylines_take_the_strips_size_and_stripe_count() {
+        let skyline = |layout: &str, extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", layout];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = skyline("skyline", &[]).unwrap();
+        assert_eq!(args.layout(), Layout::Skyline { mirrored: false });
+        assert_eq!(args.image_size(), Size::HD);
+        // One stripe per pixel of width, as for the strip.
+        assert_eq!(args.stripe_count(), 1920);
+        let waveform = skyline("waveform", &["--size", "120x40"]).unwrap();
+        assert_eq!(waveform.layout(), Layout::Skyline { mirrored: true });
+        assert_eq!(waveform.stripe_count(), 120);
+        assert_eq!(
+            skyline("skyline", &["--stripes", "200"])
+                .unwrap()
+                .stripe_count(),
+            200
+        );
+        for extra in [["--hole", "10"], ["--turns", "3"], ["--row-length", "5m"]] {
+            assert_eq!(
+                skyline("waveform", &extra).unwrap_err().kind(),
+                ErrorKind::ArgumentConflict,
+                "{extra:?}"
+            );
+        }
     }
 
     #[test]

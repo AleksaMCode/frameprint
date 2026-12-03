@@ -218,6 +218,10 @@ pub enum LayoutChoice {
     Spiral,
     /// Rows of a fixed length of time.
     Grid,
+    /// Bars as tall as each stripe is light, on the bottom edge.
+    Skyline,
+    /// The skyline mirrored about the middle.
+    Waveform,
 }
 
 /// A request to save the latest barcode.
@@ -289,6 +293,8 @@ impl SaveRequest {
             LayoutChoice::Grid => Layout::Grid {
                 row_seconds: self.row_seconds,
             },
+            LayoutChoice::Skyline => Layout::Skyline { mirrored: false },
+            LayoutChoice::Waveform => Layout::Skyline { mirrored: true },
         };
         Ok((layout, self.size.parse()?))
     }
@@ -512,6 +518,15 @@ mod tests {
             assert_eq!(
                 squares.style().unwrap(),
                 (Layout::Squares { inward }, Size::A3)
+            );
+        }
+        for (name, mirrored) in [("skyline", false), ("waveform", true)] {
+            let skyline = save(
+                json!({"path": "a.png", "layout": name, "hole": 0, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+            );
+            assert_eq!(
+                skyline.style().unwrap(),
+                (Layout::Skyline { mirrored }, Size::HD)
             );
         }
         let spiral = save(

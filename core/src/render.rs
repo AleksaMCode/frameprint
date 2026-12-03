@@ -2,6 +2,7 @@
 
 mod grid;
 mod rings;
+mod skyline;
 mod spiral;
 mod squares;
 mod wheel;
@@ -18,6 +19,7 @@ pub use grid::{
     DEFAULT_ROW_SECONDS, Grid, MAX_ROW_SECONDS, describe_row_length, grid, parse_row_length,
 };
 pub use rings::{ring_order, rings};
+pub use skyline::{FLOOR, Heights, skyline};
 pub use spiral::{DEFAULT_TURNS, MAX_TURNS, Spiral, spiral};
 pub use squares::squares;
 pub use wheel::{Geometry, MAX_HOLE, wheel};
@@ -103,13 +105,24 @@ pub enum Layout {
         /// How long a row is, in seconds (1 to [`MAX_ROW_SECONDS`]).
         row_seconds: u32,
     },
+    /// The strip with each stripe a bar whose height follows its lightness,
+    /// scaled to the film (see [`Heights`]): standing on the bottom edge
+    /// like a city skyline, or `mirrored` about the middle like an audio
+    /// waveform.
+    Skyline {
+        /// Bars are centred on the middle line (a waveform).
+        mirrored: bool,
+    },
 }
 
 impl Layout {
     /// True for the layouts drawn in a circle (a wheel, rings or a spiral),
     /// which default to a square image.
     pub const fn is_round(self) -> bool {
-        !matches!(self, Self::Strip | Self::Squares { .. } | Self::Grid { .. })
+        !matches!(
+            self,
+            Self::Strip | Self::Squares { .. } | Self::Grid { .. } | Self::Skyline { .. }
+        )
     }
 }
 
@@ -119,8 +132,8 @@ impl FromStr for Layout {
     /// Parses `strip`, `wheel` (without a hole), `rings` (from the centre
     /// outward), `rings-in` (from the rim inward), `squares` and
     /// `squares-in` (the same, square), `spiral` (of
-    /// [`DEFAULT_TURNS`] turns) or `grid` (in rows of
-    /// [`DEFAULT_ROW_SECONDS`]), in any case.
+    /// [`DEFAULT_TURNS`] turns), `grid` (in rows of
+    /// [`DEFAULT_ROW_SECONDS`]), `skyline` or `waveform`, in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
@@ -135,8 +148,10 @@ impl FromStr for Layout {
             "grid" => Ok(Self::Grid {
                 row_seconds: DEFAULT_ROW_SECONDS,
             }),
+            "skyline" => Ok(Self::Skyline { mirrored: false }),
+            "waveform" => Ok(Self::Skyline { mirrored: true }),
             _ => Err(format!(
-                "expected strip, wheel, rings, rings-in, squares, squares-in, spiral or grid, got {text:?}"
+                "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline or waveform, got {text:?}"
             )),
         }
     }
@@ -153,6 +168,8 @@ impl fmt::Display for Layout {
             Self::Squares { inward: true } => f.write_str("squares-in"),
             Self::Spiral { .. } => f.write_str("spiral"),
             Self::Grid { .. } => f.write_str("grid"),
+            Self::Skyline { mirrored: false } => f.write_str("skyline"),
+            Self::Skyline { mirrored: true } => f.write_str("waveform"),
         }
     }
 }
@@ -524,6 +541,7 @@ pub fn draw(
         Layout::Squares { inward } => squares(colours, width, height, inward),
         Layout::Spiral { turns } => spiral(colours, width, height, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, width, height, row_seconds),
+        Layout::Skyline { mirrored } => skyline(colours, width, height, mirrored),
     }
 }
 
@@ -660,7 +678,7 @@ mod tests {
         let err = "hexagon".parse::<Layout>().unwrap_err();
         assert_eq!(
             err,
-            "expected strip, wheel, rings, rings-in, squares, squares-in, spiral or grid, got \"hexagon\""
+            "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline or waveform, got \"hexagon\""
         );
         assert_eq!(Layout::Spiral { turns: 9 }.to_string(), "spiral");
         assert!(Layout::Spiral { turns: 9 }.is_round());
@@ -678,6 +696,8 @@ mod tests {
             Layout::Squares { inward: true },
             Layout::Spiral { turns: 5 },
             Layout::Grid { row_seconds: 300 },
+            Layout::Skyline { mirrored: false },
+            Layout::Skyline { mirrored: true },
         ] {
             assert_eq!(layout.to_string().parse::<Layout>(), Ok(layout));
         }
@@ -685,6 +705,15 @@ mod tests {
         assert!(!Layout::Strip.is_round());
         assert!(Layout::Wheel { hole: 0 }.is_round());
         assert!(Layout::Rings { inward: true }.is_round());
+        assert_eq!(
+            " SkyLine".parse::<Layout>(),
+            Ok(Layout::Skyline { mirrored: false })
+        );
+        assert_eq!(
+            "WAVEFORM".parse::<Layout>(),
+            Ok(Layout::Skyline { mirrored: true })
+        );
+        assert!(!Layout::Skyline { mirrored: true }.is_round());
     }
 
     #[test]
@@ -716,6 +745,10 @@ mod tests {
             grid(&colours, 90_000, 30, 20, 60).unwrap()
         );
         assert!(rings_image.has_alpha());
+        assert_eq!(
+            draw(&colours, 0, Layout::Skyline { mirrored: true }, 8, 6).unwrap(),
+            skyline(&colours, 8, 6, true).unwrap()
+        );
     }
 
     #[test]
