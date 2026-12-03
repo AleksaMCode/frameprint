@@ -1,5 +1,6 @@
 //! Drawing barcodes as images and writing files.
 
+mod grid;
 mod rings;
 mod spiral;
 mod wheel;
@@ -12,6 +13,9 @@ use std::str::FromStr;
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, XMP_KEYWORD};
 
+pub use grid::{
+    DEFAULT_ROW_SECONDS, Grid, MAX_ROW_SECONDS, describe_row_length, grid, parse_row_length,
+};
 pub use rings::{ring_order, rings};
 pub use spiral::{DEFAULT_TURNS, MAX_TURNS, Spiral, spiral};
 pub use wheel::{Geometry, MAX_HOLE, wheel};
@@ -84,13 +88,19 @@ pub enum Layout {
         /// How many times the band goes round (1 to [`MAX_TURNS`]).
         turns: u8,
     },
+    /// Rows of a fixed length of time, read like text, so the number of
+    /// rows shows how long the film is.
+    Grid {
+        /// How long a row is, in seconds (1 to [`MAX_ROW_SECONDS`]).
+        row_seconds: u32,
+    },
 }
 
 impl Layout {
     /// True for the layouts drawn in a circle (a wheel, rings or a spiral),
     /// which default to a square image.
     pub const fn is_round(self) -> bool {
-        !matches!(self, Self::Strip)
+        !matches!(self, Self::Strip | Self::Grid { .. })
     }
 }
 
@@ -98,8 +108,9 @@ impl FromStr for Layout {
     type Err = String;
 
     /// Parses `strip`, `wheel` (without a hole), `rings` (from the centre
-    /// outward), `rings-in` (from the rim inward) or `spiral` (of
-    /// [`DEFAULT_TURNS`] turns), in any case.
+    /// outward), `rings-in` (from the rim inward), `spiral` (of
+    /// [`DEFAULT_TURNS`] turns) or `grid` (in rows of
+    /// [`DEFAULT_ROW_SECONDS`]), in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
@@ -109,8 +120,11 @@ impl FromStr for Layout {
             "spiral" => Ok(Self::Spiral {
                 turns: DEFAULT_TURNS,
             }),
+            "grid" => Ok(Self::Grid {
+                row_seconds: DEFAULT_ROW_SECONDS,
+            }),
             _ => Err(format!(
-                "expected strip, wheel, rings, rings-in or spiral, got {text:?}"
+                "expected strip, wheel, rings, rings-in, spiral or grid, got {text:?}"
             )),
         }
     }
@@ -124,6 +138,7 @@ impl fmt::Display for Layout {
             Self::Rings { inward: false } => f.write_str("rings"),
             Self::Rings { inward: true } => f.write_str("rings-in"),
             Self::Spiral { .. } => f.write_str("spiral"),
+            Self::Grid { .. } => f.write_str("grid"),
         }
     }
 }
@@ -473,18 +488,27 @@ fn checked_bytes(width: u32, height: u32, channels: u64) -> Result<usize, Error>
     usize::try_from(pixels * channels).map_err(|_| refuse("too large for this machine".to_owned()))
 }
 
-/// Draws the stripes in `layout` on a `width` × `height` image.
+/// Draws the stripes of a film `duration_ms` long in `layout` on a `width`
+/// × `height` image. Only a grid uses the duration (0 if unknown), to know
+/// how many rows the film fills.
 ///
 /// # Errors
 ///
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
-pub fn draw(colours: &[Srgb8], layout: Layout, width: u32, height: u32) -> Result<Image, Error> {
+pub fn draw(
+    colours: &[Srgb8],
+    duration_ms: u64,
+    layout: Layout,
+    width: u32,
+    height: u32,
+) -> Result<Image, Error> {
     match layout {
         Layout::Strip => strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
         Layout::Rings { inward } => rings(colours, width, height, inward),
         Layout::Spiral { turns } => spiral(colours, width, height, turns),
+        Layout::Grid { row_seconds } => grid(colours, duration_ms, width, height, row_seconds),
     }
 }
 
@@ -605,10 +629,16 @@ mod tests {
             Ok(Layout::Rings { inward: true })
         );
         assert_eq!("Spiral".parse::<Layout>(), Ok(Layout::Spiral { turns: 5 }));
-        let err = "grid".parse::<Layout>().unwrap_err();
+        assert_eq!(
+            "GRID".parse::<Layout>(),
+            Ok(Layout::Grid { row_seconds: 300 })
+        );
+        assert_eq!(Layout::Grid { row_seconds: 60 }.to_string(), "grid");
+        assert!(!Layout::Grid { row_seconds: 60 }.is_round());
+        let err = "hexagon".parse::<Layout>().unwrap_err();
         assert_eq!(
             err,
-            "expected strip, wheel, rings, rings-in or spiral, got \"grid\""
+            "expected strip, wheel, rings, rings-in, spiral or grid, got \"hexagon\""
         );
         assert_eq!(Layout::Spiral { turns: 9 }.to_string(), "spiral");
         assert!(Layout::Spiral { turns: 9 }.is_round());
@@ -623,6 +653,7 @@ mod tests {
             Layout::Rings { inward: false },
             Layout::Rings { inward: true },
             Layout::Spiral { turns: 5 },
+            Layout::Grid { row_seconds: 300 },
         ] {
             assert_eq!(layout.to_string().parse::<Layout>(), Ok(layout));
         }
@@ -636,21 +667,25 @@ mod tests {
     fn draw_uses_the_layout() {
         let colours = [RED, BLUE];
         assert_eq!(
-            draw(&colours, Layout::Strip, 4, 2).unwrap(),
+            draw(&colours, 0, Layout::Strip, 4, 2).unwrap(),
             strip(&colours, 4, 2).unwrap()
         );
-        let wheel_image = draw(&colours, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
+        let wheel_image = draw(&colours, 0, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
         assert_eq!(wheel_image, wheel(&colours, 9, 9, 20).unwrap());
         assert!(wheel_image.has_alpha());
-        let rings_image = draw(&colours, Layout::Rings { inward: false }, 9, 9).unwrap();
+        let rings_image = draw(&colours, 0, Layout::Rings { inward: false }, 9, 9).unwrap();
         assert_eq!(rings_image, rings(&colours, 9, 9, false).unwrap());
         assert_eq!(
-            draw(&colours, Layout::Rings { inward: true }, 9, 9).unwrap(),
+            draw(&colours, 0, Layout::Rings { inward: true }, 9, 9).unwrap(),
             rings(&colours, 9, 9, true).unwrap()
         );
         assert_eq!(
-            draw(&colours, Layout::Spiral { turns: 2 }, 30, 30).unwrap(),
+            draw(&colours, 0, Layout::Spiral { turns: 2 }, 30, 30).unwrap(),
             spiral(&colours, 30, 30, 2).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 90_000, Layout::Grid { row_seconds: 60 }, 30, 20).unwrap(),
+            grid(&colours, 90_000, 30, 20, 60).unwrap()
         );
         assert!(rings_image.has_alpha());
     }

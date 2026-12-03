@@ -72,13 +72,22 @@ pub fn write(
     let format = Format::of(path).ok_or_else(|| Error::UnknownFormat(path.to_path_buf()))?;
     let metadata = || Metadata::new(barcode, options, input, layout);
     match format {
-        Format::Png => render::draw(&barcode.colours, layout, size.width, size.height)?
-            .with_dpi(size.dpi)
-            .with_metadata(metadata())
-            .save_png(path)?,
+        Format::Png => render::draw(
+            &barcode.colours,
+            barcode.duration_ms,
+            layout,
+            size.width,
+            size.height,
+        )?
+        .with_dpi(size.dpi)
+        .with_metadata(metadata())
+        .save_png(path)?,
         Format::Svg => render::save_text(
             path,
-            &svg::describe(&svg::draw(&barcode.colours, layout, size)?, &metadata()),
+            &svg::describe(
+                &svg::draw(&barcode.colours, barcode.duration_ms, layout, size)?,
+                &metadata(),
+            ),
         )?,
         Format::Json => render::save_text(path, &json::stripes(barcode, options, input))?,
     }
@@ -142,7 +151,13 @@ mod tests {
         assert_eq!(
             svg,
             svg::describe(
-                &svg::draw(&barcode().colours, Layout::Strip, SIZE).unwrap(),
+                &svg::draw(
+                    &barcode().colours,
+                    barcode().duration_ms,
+                    Layout::Strip,
+                    SIZE
+                )
+                .unwrap(),
                 &metadata
             )
         );
@@ -180,7 +195,7 @@ mod tests {
         )
         .unwrap();
         let mut expected = Vec::new();
-        render::draw(&barcode().colours, layout, 8, 8)
+        render::draw(&barcode().colours, barcode().duration_ms, layout, 8, 8)
             .unwrap()
             .with_dpi(Some(300))
             .with_metadata(Metadata::new(

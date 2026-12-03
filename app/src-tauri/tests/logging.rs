@@ -165,6 +165,7 @@ fn failed_and_replaced_renders_and_failed_saves_are_logged() {
                     layout: LayoutChoice::Strip,
                     hole: 0,
                     turns: 5,
+                    row_seconds: 300,
                     size: "hd".into(),
                 })
                 .is_err()

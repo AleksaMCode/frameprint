@@ -1,0 +1,38 @@
+<!-- Made with frameprint 0.1.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="61" height="47" viewBox="0 0 61 47">
+<title>testsrc-dominant</title>
+<desc>A movie barcode of testsrc-dominant.mkv (0:02): 45 stripes in a grid of 1-second rows, each the average colour of its frames, from every frame, not cropped.</desc>
+<metadata>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">testsrc-dominant</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of testsrc-dominant.mkv (0:02): 45 stripes in a grid of 1-second rows, each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></dc:description>
+   <exif:UserComment><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of testsrc-dominant.mkv (0:02): 45 stripes in a grid of 1-second rows, each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></exif:UserComment>
+   <xmp:CreatorTool>frameprint 0.1.0</xmp:CreatorTool>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+</metadata>
+<rect x="0" y="0" width="16.267" height="22.263" fill="#abb0b6"/>
+<rect x="8.133" y="0" width="17.622" height="22.263" fill="#acafb6"/>
+<rect x="24.4" y="0" width="5.422" height="22.263" fill="#abafb6"/>
+<rect x="27.111" y="0" width="8.133" height="22.263" fill="#aaafb6"/>
+<rect x="32.533" y="0" width="6.778" height="22.263" fill="#abafb6"/>
+<rect x="37.956" y="0" width="4.067" height="22.263" fill="#abb0b6"/>
+<rect x="40.667" y="0" width="9.489" height="22.263" fill="#acb0b6"/>
+<rect x="43.378" y="0" width="17.622" height="22.263" fill="#acb0b5"/>
+<rect x="56.933" y="0" width="4.067" height="22.263" fill="#acb1b5"/>
+<rect x="0" y="24.737" width="8.133" height="22.263" fill="#acb1b5"/>
+<rect x="4.067" y="24.737" width="13.556" height="22.263" fill="#acb0b5"/>
+<rect x="12.2" y="24.737" width="13.556" height="22.263" fill="#acafb5"/>
+<rect x="23.044" y="24.737" width="8.133" height="22.263" fill="#acaeb5"/>
+<rect x="28.467" y="24.737" width="8.133" height="22.263" fill="#acaeb6"/>
+<rect x="33.889" y="24.737" width="9.489" height="22.263" fill="#acaeb5"/>
+<rect x="39.311" y="24.737" width="12.2" height="22.263" fill="#abafb5"/>
+<rect x="47.444" y="24.737" width="10.844" height="22.263" fill="#abb0b5"/>
+<rect x="55.578" y="24.737" width="5.422" height="22.263" fill="#abb1b4"/>
+</svg>

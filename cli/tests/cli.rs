@@ -166,10 +166,11 @@ fn help_flag_prints_usage() {
     assert!(text.contains("Usage: frameprint-cli"), "{text}");
     assert!(text.contains("--output <FILE>"), "{text}");
     assert!(
-        text.contains("--layout <strip|wheel|rings|rings-in|spiral>"),
+        text.contains("--layout <strip|wheel|rings|rings-in|spiral|grid>"),
         "{text}"
     );
     assert!(text.contains("--turns <1-50>"), "{text}");
+    assert!(text.contains("--row-length <LENGTH>"), "{text}");
 }
 
 #[test]
@@ -1056,6 +1057,85 @@ fn inward_rings_png_and_svg_match_golden_files() {
         "{}",
         stdout(&output)
     );
+}
+
+#[test]
+fn grid_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // 2 seconds in rows of a second: red fills the first row, blue the
+    // second. One stripe per pixel of row by default: 2 rows of 16.
+    let clip = red_blue_lossless(&tools, "grid.mkv");
+    let (output, files) = tools.outputs(
+        &clip,
+        &["grid.png", "grid.svg"],
+        &[
+            "--layout",
+            "grid",
+            "--row-length",
+            "1s",
+            "--size",
+            "16x19",
+            "--crop",
+            "off",
+        ],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (16, 19));
+    let at = |x: usize, y: usize| pixels[y * 16 + x];
+    // Rows 9 high, 10 apart: a 1-pixel gap at y = 9.
+    assert_eq!(at(3, 4), [255, 0, 0, 255]);
+    assert_eq!(at(12, 4), [255, 0, 0, 255]);
+    assert_eq!(at(3, 9), [0, 0, 0, 0]);
+    assert_eq!(at(3, 14), [0, 0, 255, 255]);
+    assert_eq!(at(12, 14), [0, 0, 255, 255]);
+    assert_golden("red-blue-grid-16x19.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+    assert_eq!(
+        rects,
+        [
+            "<rect x=\"0\" y=\"0\" width=\"16\" height=\"9\" fill=\"#ff0000\"/>",
+            "<rect x=\"0\" y=\"10\" width=\"16\" height=\"9\" fill=\"#0000ff\"/>",
+        ]
+    );
+    assert!(
+        svg.contains("32 stripes in a grid of 1-second rows"),
+        "{svg}"
+    );
+    assert_golden("red-blue-grid-16x19.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(grid, 16x19, 32 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn test_pattern_grid_matches_golden_files() {
+    let Some(tools) = tools() else { return };
+    // 45 stripes of a 2-second film in rows of a second on an odd size:
+    // borders fall inside pixels, and stripe 22 (0.978 s to 1.022 s) runs
+    // on from the end of the first row to the start of the second.
+    let clip = test_pattern(&tools);
+    let (_, files) = tools.outputs(
+        &clip,
+        &["pattern.png", "pattern.svg"],
+        &[
+            "--layout",
+            "grid",
+            "--row-length",
+            "1s",
+            "--size",
+            "61x47",
+            "--stripes",
+            "45",
+        ],
+    );
+    let (width, height, _) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (61, 47));
+    assert_golden("testsrc2-grid-61x47.png", &files[0]);
+    assert_golden("testsrc2-grid-61x47.svg", &files[1]);
 }
 
 #[test]

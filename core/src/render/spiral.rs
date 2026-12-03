@@ -4,7 +4,7 @@
 
 use std::f64::consts::TAU;
 
-use super::wheel::{paint, slice_of};
+use super::wheel::{corners_differ, paint, slice_of};
 use super::{Error, Geometry, Image};
 use crate::colour::Srgb8;
 
@@ -110,15 +110,9 @@ impl Spiral {
 }
 
 /// True when the pixel centred at (`x`, `y`) may hold more than one stripe
-/// or an edge of the band: its corners and centre do not all show the same.
-/// (A stripe thinner than a pixel and wholly inside one is missed, which
-/// changes that pixel's colour a little at most.)
+/// or an edge of the band (see [`corners_differ`]).
 fn near_an_edge(spiral: &Spiral, x: f64, y: f64, stripes: usize) -> bool {
-    let at = |x, y| spiral.stripe_at(x, y, stripes);
-    let middle = at(x, y);
-    [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
-        .into_iter()
-        .any(|(dx, dy)| at(x + dx, y + dy) != middle)
+    corners_differ(x, y, |x, y| spiral.stripe_at(x, y, stripes))
 }
 
 /// Draws a spiral of `turns` turns: the stripes run along the band from its

@@ -128,6 +128,11 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
         Layout::Rings { inward: true } => write!(text, " in rings from the edge inward"),
         Layout::Spiral { turns: 1 } => write!(text, " in a spiral of 1 turn"),
         Layout::Spiral { turns } => write!(text, " in a spiral of {turns} turns"),
+        Layout::Grid { row_seconds } => write!(
+            text,
+            " in a grid of {} rows",
+            crate::render::describe_row_length(row_seconds)
+        ),
     };
     let _ = match options.method {
         Method::Average => write!(text, ", each the average colour of its frames"),
@@ -231,6 +236,10 @@ mod tests {
         );
         assert!(describe(Layout::Spiral { turns: 5 }).contains(" in a spiral of 5 turns, each"));
         assert!(describe(Layout::Spiral { turns: 1 }).contains(" in a spiral of 1 turn, each"));
+        assert!(
+            describe(Layout::Grid { row_seconds: 300 })
+                .contains(" in a grid of 5-minute rows, each")
+        );
     }
 
     #[test]

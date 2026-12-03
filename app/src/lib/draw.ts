@@ -3,7 +3,8 @@
 // i / n to (i + 1) / n of a turn, clockwise from 12 o'clock; ring i covers
 // i / n to (i + 1) / n of the radius, from the centre outward (or, for
 // rings-in, from the rim inward); a spiral's stripes each cover the same
-// length of its band, which coils clockwise outward from 12 o'clock.
+// length of its band, which coils clockwise outward from 12 o'clock; a
+// grid's rows each hold the same length of time, read like text.
 
 /** A run of equal neighbouring stripes. */
 export interface Run {
@@ -19,7 +20,7 @@ export interface Piece {
   colour: string;
 }
 
-export type Layout = "strip" | "wheel" | "rings" | "rings-in" | "spiral";
+export type Layout = "strip" | "wheel" | "rings" | "rings-in" | "spiral" | "grid";
 
 /** The settings that only some layouts use. */
 export interface Shape {
@@ -27,7 +28,14 @@ export interface Shape {
   hole: number;
   /** How many times the spiral goes round. */
   turns: number;
+  /** How long a grid's row is, in seconds. */
+  rowSeconds: number;
+  /** The film's length in milliseconds (0 if unknown), for a grid's rows. */
+  durationMs: number;
 }
+
+/** The gap between a grid's rows, as a fraction of the distance between them. */
+export const GRID_GAP = 0.1;
 
 /** The gap between a spiral's coils, as a fraction of the distance between them. */
 export const SPIRAL_GAP = 0.1;
@@ -230,6 +238,52 @@ export function drawSpiral(
   }
 }
 
+/**
+ * A grid's rows for a film `durationMs` long in rows of `rowSeconds`: how
+ * many there are, and the film's length in rows (a film of unknown length
+ * fills one row).
+ */
+export function gridRows(
+  durationMs: number,
+  rowSeconds: number,
+): { rows: number; filmRows: number } {
+  const filmRows = durationMs > 0 ? durationMs / (rowSeconds * 1000) : 1;
+  return { rows: Math.max(1, Math.ceil(filmRows)), filmRows };
+}
+
+/**
+ * Draws `colours` as a grid filling the canvas: the film in rows of
+ * `rowSeconds`, left to right and top to bottom, with a gap between rows.
+ * Each run of colours is a rectangle in every row its stretch reaches,
+ * reaching on under half of the next within a row, as in the SVG.
+ */
+export function drawGrid(
+  context: CanvasRenderingContext2D,
+  colours: readonly string[],
+  durationMs: number,
+  rowSeconds: number,
+): void {
+  const { width, height } = context.canvas;
+  context.clearRect(0, 0, width, height);
+  const { rows, filmRows } = gridRows(durationMs, rowSeconds);
+  const pitch = height / (rows - GRID_GAP);
+  const pieces = bandPieces(colours);
+  for (let row = 0; row < rows; row += 1) {
+    const rowStart = row / filmRows;
+    const rowEnd = Math.min(1, (row + 1) / filmRows);
+    const x = (share: number): number => (share * filmRows - row) * width;
+    pieces.forEach((piece, index) => {
+      const ownEnd = pieces[index + 1]?.start ?? 1;
+      if (piece.start < rowEnd && ownEnd > rowStart) {
+        const left = x(Math.max(piece.start, rowStart));
+        const right = x(Math.min(piece.end, rowEnd));
+        context.fillStyle = piece.colour;
+        context.fillRect(left, row * pitch, right - left, pitch * (1 - GRID_GAP));
+      }
+    });
+  }
+}
+
 /** Draws `colours` in `layout`. */
 export function draw(
   context: CanvasRenderingContext2D,
@@ -243,6 +297,9 @@ export function draw(
       break;
     case "spiral":
       drawSpiral(context, colours, shape.turns);
+      break;
+    case "grid":
+      drawGrid(context, colours, shape.durationMs, shape.rowSeconds);
       break;
     case "rings":
       drawRings(context, colours);

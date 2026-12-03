@@ -342,6 +342,7 @@ mod tests {
             layout: LayoutChoice::Strip,
             hole: 0,
             turns: 5,
+            row_seconds: 300,
             size: "hd".into(),
         };
         assert_eq!(
@@ -383,6 +384,7 @@ mod tests {
                 layout,
                 hole: 20,
                 turns: 5,
+                row_seconds: 300,
                 size: "40x30".into(),
             })
         };

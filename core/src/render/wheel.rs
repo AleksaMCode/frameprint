@@ -171,6 +171,21 @@ pub(super) fn paint(
     })
 }
 
+/// True when the pixel centred at (`x`, `y`) may hold more than one stripe
+/// or an edge: its corners and centre do not all fall in the same stripe (or
+/// all outside), by `stripe_at`. A stripe thinner than a pixel and wholly
+/// inside one is missed, which changes that pixel's colour a little at most.
+pub(super) fn corners_differ(
+    x: f64,
+    y: f64,
+    stripe_at: impl Fn(f64, f64) -> Option<usize>,
+) -> bool {
+    let middle = stripe_at(x, y);
+    [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
+        .into_iter()
+        .any(|(dx, dy)| stripe_at(x + dx, y + dy) != middle)
+}
+
 /// The RGBA value of pixel (`x`, `y`).
 fn shade(
     colours: &[Srgb8],

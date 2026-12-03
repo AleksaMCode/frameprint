@@ -279,6 +279,36 @@ describe("the main window", () => {
     expect(backend.renders).toHaveLength(2);
   });
 
+  it("draws a grid in rows of the chosen length, in the size's shape", async () => {
+    await openFilm();
+    // A 10-minute film, red then blue.
+    backend.latest.finish(["#ff0000", "#0000ff"], { durationMs: 600_000 });
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("grid");
+    const shape = (): number => {
+      const { width, height } = canvas().getBoundingClientRect();
+      return Math.round((width / height) * 100) / 100;
+    };
+    await expect.poll(shape).toBe(1.78);
+    // 5-minute rows: red fills the top row, blue the bottom one, with a
+    // clear gap between them.
+    await expect.poll(() => pixelAt(0.5, 0.2)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.5, 0.8)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0.5, 0.5)[3]).toBe(0);
+    // 15-minute rows: one row, two thirds filled, red then blue.
+    await page.getByRole("combobox", { name: "Row length" }).selectOptions("900");
+    await expect.poll(() => pixelAt(0.2, 0.5)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.5, 0.5)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0.9, 0.5)[3]).toBe(0);
+    // Saving sends the row length.
+    await page.getByRole("button", { name: "PNG" }).click();
+    await expect.poll(() => backend.sent("save").length).toBe(1);
+    expect(backend.sent("save")[0]).toMatchObject({
+      request: { layout: "grid", rowSeconds: 900 },
+    });
+    // Only redrawn, never rendered again.
+    expect(backend.renders).toHaveLength(2);
+  });
+
   it("flags an invalid stripe count and does not render it", async () => {
     await openFilm();
     const stripes = page.getByRole("spinbutton", { name: "Stripes" });
@@ -417,6 +447,7 @@ describe("the main window", () => {
           layout: "wheel",
           hole: 20,
           turns: 5,
+          rowSeconds: 300,
           size: "1080x1080",
         },
       },
@@ -436,6 +467,7 @@ describe("the main window", () => {
         layout: "spiral",
         hole: 20,
         turns: 8,
+        rowSeconds: 300,
         size: "1080x1080",
       },
     });
@@ -523,6 +555,7 @@ describe("the main window", () => {
       ["rings", "Rings · from the centre out"],
       ["rings-in", "Rings · from the edge in"],
       ["spiral", "Spiral · coiled from the centre"],
+      ["grid", "Grid · rows read like text"],
     ]);
 
     // Tab from the stripe count lands on it.
@@ -545,6 +578,14 @@ describe("the main window", () => {
     await shape.selectOptions("spiral");
     await expect.element(page.getByRole("slider", { name: "Turns" })).toBeVisible();
     await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
+    await expect.element(page.getByLabelText("Row length")).not.toBeInTheDocument();
+    // The row length for the grid only.
+    await shape.selectOptions("grid");
+    const rowLength = page.getByRole("combobox", { name: "Row length" });
+    await expect.element(rowLength).toHaveValue("300");
+    const lengths = [...(rowLength.element() as HTMLSelectElement).options].map((o) => o.text);
+    expect(lengths).toEqual(["1 minute", "2 minutes", "5 minutes", "10 minutes", "15 minutes"]);
+    await expect.element(page.getByRole("slider", { name: "Turns" })).not.toBeInTheDocument();
   });
 
   it("opens the About panel from the sidebar", async () => {

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   bandPieces,
+  gridRows,
   parseHex,
   ringDiscs,
   runs,
@@ -146,6 +147,20 @@ describe("bandPieces", () => {
         );
       }
     }
+  });
+});
+
+describe("gridRows", () => {
+  it("follows the film's length, like the saved files", () => {
+    // A 2-hour film in 5-minute rows: 24 full rows.
+    expect(gridRows(7_200_000, 300)).toEqual({ rows: 24, filmRows: 24 });
+    // A minute longer: a 25th row, a fifth filled.
+    const longer = gridRows(7_260_000, 300);
+    expect(longer.rows).toBe(25);
+    expect(longer.filmRows).toBeCloseTo(24.2, 12);
+    // Unknown length, or shorter than a row: one row.
+    expect(gridRows(0, 300)).toEqual({ rows: 1, filmRows: 1 });
+    expect(gridRows(1000, 300).rows).toBe(1);
   });
 });
 

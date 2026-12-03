@@ -193,6 +193,7 @@ fn quick_then_full_render_and_save() {
             layout: LayoutChoice::Strip,
             hole: 0,
             turns: 5,
+            row_seconds: 300,
             size: "8x2".into(),
         })
     };
@@ -290,6 +291,7 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
                 layout: LayoutChoice::Strip,
                 hole: 0,
                 turns: 5,
+                row_seconds: 300,
                 size: "hd".into(),
             })
             .unwrap();
@@ -319,6 +321,7 @@ fn a_render_stopped_before_its_work_starts_is_never_kept() {
             layout: LayoutChoice::Strip,
             hole: 0,
             turns: 5,
+            row_seconds: 300,
             size: "hd".into(),
         })
     };

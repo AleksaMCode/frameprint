@@ -16,7 +16,7 @@ use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::logging;
 use frameprint_core::output::{self, Format};
 use frameprint_core::render::{self, Layout, Size};
-use frameprint_core::video::Progress;
+use frameprint_core::video::{self, Progress};
 use log::LevelFilter;
 
 /// Turns a video into a movie barcode: every slice of time becomes one
@@ -35,11 +35,12 @@ struct Args {
     /// How the stripes are arranged: side by side (strip), as slices of a
     /// circle, clockwise from 12 o'clock (wheel), or as rings of equal width
     /// like a tree's, from the centre outward (rings) or from the edge inward
-    /// (rings-in), or coiled from the middle outward (spiral).
+    /// (rings-in), coiled from the middle outward (spiral), or in rows of a
+    /// fixed length of time, read like text (grid).
     #[arg(
         long,
         default_value_t = Layout::Strip,
-        value_name = "strip|wheel|rings|rings-in|spiral"
+        value_name = "strip|wheel|rings|rings-in|spiral|grid"
     )]
     layout: Layout,
 
@@ -51,6 +52,11 @@ struct Args {
     /// How many times a spiral goes round [default: 5]
     #[arg(long, value_name = "1-50", value_parser = clap::value_parser!(u8).range(1..=i64::from(render::MAX_TURNS)))]
     turns: Option<u8>,
+
+    /// How much of the film one row of a grid holds, e.g. 5m, 90s or 1m30s
+    /// (1s to 60m) [default: 5m]
+    #[arg(long, value_name = "LENGTH", value_parser = render::parse_row_length)]
+    row_length: Option<u32>,
 
     #[arg(
         long,
@@ -191,6 +197,12 @@ fn parse_args(
             "--turns only applies to --layout spiral",
         ));
     }
+    if parsed.row_length.is_some() && !matches!(parsed.layout, Layout::Grid { .. }) {
+        return Err(Args::command().error(
+            ErrorKind::ArgumentConflict,
+            "--row-length only applies to --layout grid",
+        ));
+    }
     let size = parsed.image_size();
     render::check_size(size.width, size.height)
         .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
@@ -249,18 +261,33 @@ impl Args {
             Layout::Spiral { .. } => Layout::Spiral {
                 turns: self.turns.unwrap_or(render::DEFAULT_TURNS),
             },
+            Layout::Grid { .. } => Layout::Grid {
+                row_seconds: self.row_length.unwrap_or(render::DEFAULT_ROW_SECONDS),
+            },
             layout => layout,
         }
     }
 
     /// Number of stripes: --stripes, or one per pixel of width; for rings,
     /// one per pixel of radius (half the shorter side), as thinner rings
-    /// would only blend together.
+    /// would only blend together. (A grid's default depends on the film's
+    /// length: see [`Args::grid_stripes`].)
     fn stripe_count(&self) -> u32 {
         let size = self.image_size();
         self.stripes.unwrap_or(match self.layout {
             Layout::Rings { .. } => (size.width.min(size.height) / 2).max(1),
             _ => size.width,
+        })
+    }
+
+    /// Number of stripes for a grid of a film `duration_ms` long: --stripes,
+    /// or one per pixel of every row, so each row is as sharp as a strip (at
+    /// most [`barcode::MAX_STRIPES`]).
+    fn grid_stripes(&self, row_seconds: u32, duration_ms: u64) -> u32 {
+        let size = self.image_size();
+        self.stripes.unwrap_or_else(|| {
+            let rows = render::Grid::new(size.width, size.height, row_seconds, duration_ms).rows;
+            size.width.saturating_mul(rows).min(barcode::MAX_STRIPES)
         })
     }
 
@@ -358,12 +385,22 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
 
     let mut shown = 0;
     let size = args.image_size();
+    let layout = args.layout();
+    let stripes = match layout {
+        // A grid's default stripe count follows the film's length.
+        Layout::Grid { row_seconds } if args.stripes.is_none() => {
+            let info = video::probe(&tools.ffprobe, &args.input)
+                .with_context(|| format!("could not read {}", args.input.display()))?;
+            args.grid_stripes(row_seconds, info.duration_ms())
+        }
+        _ => args.stripe_count(),
+    };
     let options = Options {
         crop: args.crop,
         method: args.method,
         dominant: args.dominant_settings(),
         mode: if args.quick { Mode::Quick } else { Mode::Full },
-        ..Options::new(args.stripe_count())
+        ..Options::new(stripes)
     };
     let barcode = barcode::compute(&tools, &args.input, &options, &mut |progress| {
         let step = tenths(progress);
@@ -375,7 +412,6 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
     })
     .with_context(|| format!("could not read {}", args.input.display()))?;
 
-    let layout = args.layout();
     for path in &args.output {
         output::write(path, &barcode, &options, &args.input, layout, size)?;
     }
@@ -719,8 +755,54 @@ mod tests {
             err.to_string().contains("only applies to --layout wheel"),
             "{err}"
         );
-        let err = parse(&["film.mkv", "-o", "out.png", "--layout", "grid"]).unwrap_err();
+        let err = parse(&["film.mkv", "-o", "out.png", "--layout", "hexagon"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn grids_have_rows_of_five_minutes_and_a_stripe_per_pixel_of_row() {
+        let grid = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", "grid"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = grid(&[]).unwrap();
+        assert_eq!(args.layout(), Layout::Grid { row_seconds: 300 });
+        // The strip's sizes: a grid fills any shape.
+        assert_eq!(args.image_size(), Size::HD);
+        // A 2-hour film: 24 rows of 1920 stripes.
+        assert_eq!(args.grid_stripes(300, 7_200_000), 46_080);
+        // At most the stripe limit.
+        assert_eq!(args.grid_stripes(1, 7_200_000), barcode::MAX_STRIPES);
+        assert_eq!(
+            grid(&["--stripes", "500"])
+                .unwrap()
+                .grid_stripes(300, 7_200_000),
+            500
+        );
+        for (length, seconds) in [("90s", 90), ("1m30s", 90), ("10", 600), ("60m", 3600)] {
+            assert_eq!(
+                grid(&["--row-length", length]).unwrap().layout(),
+                Layout::Grid {
+                    row_seconds: seconds
+                },
+                "{length}"
+            );
+        }
+        for bad in ["0", "61m", "5h", "soon"] {
+            let err = grid(&["--row-length", bad]).unwrap_err();
+            assert_eq!(err.kind(), ErrorKind::ValueValidation, "{bad}");
+        }
+        let err = parse(&["film.mkv", "-o", "out.png", "--row-length", "5m"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+        assert!(
+            err.to_string().contains("only applies to --layout grid"),
+            "{err}"
+        );
+        assert_eq!(
+            grid(&["--turns", "3"]).unwrap_err().kind(),
+            ErrorKind::ArgumentConflict
+        );
     }
 
     #[test]
@@ -935,6 +1017,7 @@ mod tests {
             layout: Layout::Strip,
             hole: None,
             turns: None,
+            row_length: None,
             size: None,
             width: Some(8),
             height: Some(2),

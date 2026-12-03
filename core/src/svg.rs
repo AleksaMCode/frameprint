@@ -9,17 +9,23 @@ use std::fmt::Write as _;
 
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, escape};
-use crate::render::{Error, Geometry, Layout, Size, Spiral, check_size, ring_order};
+use crate::render::{Error, Geometry, Grid, Layout, Size, Spiral, check_size, ring_order};
 
-/// Draws the stripes in `layout` as an SVG document of `size`. With a print
-/// resolution the document's size is given in millimetres, otherwise in
-/// pixels.
+/// Draws the stripes of a film `duration_ms` long in `layout` as an SVG
+/// document of `size`. With a print resolution the document's size is given
+/// in millimetres, otherwise in pixels. Only a grid uses the duration (0 if
+/// unknown).
 ///
 /// # Errors
 ///
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits, [`Error::InvalidDpi`] for a print resolution of 0.
-pub fn draw(colours: &[Srgb8], layout: Layout, size: Size) -> Result<String, Error> {
+pub fn draw(
+    colours: &[Srgb8],
+    duration_ms: u64,
+    layout: Layout,
+    size: Size,
+) -> Result<String, Error> {
     if colours.is_empty() {
         return Err(Error::NoColours);
     }
@@ -33,6 +39,7 @@ pub fn draw(colours: &[Srgb8], layout: Layout, size: Size) -> Result<String, Err
         Layout::Wheel { hole } => wheel(colours, size, hole),
         Layout::Rings { inward } => rings(&ring_order(colours, inward), size),
         Layout::Spiral { turns } => spiral(colours, size, turns),
+        Layout::Grid { row_seconds } => grid(colours, duration_ms, size, row_seconds),
     })
 }
 
@@ -165,6 +172,41 @@ fn rings(colours: &[Srgb8], size: Size) -> String {
             "<circle cx=\"{x}\" cy=\"{y}\" r=\"{}\" fill=\"{colour}\"/>",
             num(radius)
         );
+    }
+    svg.push_str("</svg>\n");
+    svg
+}
+
+/// A grid: the film in rows, each run of equal colours a rectangle in every
+/// row it reaches, as in the PNG. Within a row each rectangle reaches on
+/// under half of the next, which is drawn after it, so borders are
+/// anti-aliased over solid colour; the last one in a row stops at the row's
+/// end.
+fn grid(colours: &[Srgb8], duration_ms: u64, size: Size, row_seconds: u32) -> String {
+    let grid = Grid::new(size.width, size.height, row_seconds, duration_ms);
+    let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
+    let height = num(grid.row_height());
+    let pieces = band_pieces(colours);
+    for row in 0..grid.rows {
+        let (row_start, row_end) = grid.row_shares(row);
+        let y = num(grid.row_top(row));
+        // A run is drawn in the rows its own stretch reaches; its reach
+        // under the next run is only needed within a row.
+        let own_end = |index: usize| pieces.get(index + 1).map_or(1.0_f64, |&(next, _, _)| next);
+        for (_, &(start, end, colour)) in pieces
+            .iter()
+            .enumerate()
+            .filter(|&(index, &(start, _, _))| start < row_end && own_end(index) > row_start)
+        {
+            let left = grid.x_of(row, start.max(row_start));
+            let right = grid.x_of(row, end.min(row_end));
+            let _ = writeln!(
+                svg,
+                "<rect x=\"{}\" y=\"{y}\" width=\"{}\" height=\"{height}\" fill=\"{colour}\"/>",
+                num(left),
+                num(right - left)
+            );
+        }
     }
     svg.push_str("</svg>\n");
     svg
@@ -390,7 +432,7 @@ mod tests {
 
     #[test]
     fn strip_is_one_unit_per_stripe_stretched_to_the_size() {
-        let svg = draw(&[RED, RED, BLUE], Layout::Strip, screen(300, 40)).unwrap();
+        let svg = draw(&[RED, RED, BLUE], 0, Layout::Strip, screen(300, 40)).unwrap();
         assert_eq!(
             svg,
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"40\" \
@@ -403,7 +445,7 @@ mod tests {
 
     #[test]
     fn print_sizes_are_in_millimetres() {
-        let svg = draw(&[RED], Layout::Strip, Size::A3).unwrap();
+        let svg = draw(&[RED], 0, Layout::Strip, Size::A3).unwrap();
         assert!(
             svg.contains("width=\"420.031mm\" height=\"297.011mm\""),
             "{svg}"
@@ -412,7 +454,7 @@ mod tests {
             dpi: Some(254),
             ..screen(1000, 500)
         };
-        let svg = draw(&[RED], Layout::Strip, custom).unwrap();
+        let svg = draw(&[RED], 0, Layout::Strip, custom).unwrap();
         assert!(svg.contains("width=\"100mm\" height=\"50mm\""), "{svg}");
     }
 
@@ -420,6 +462,7 @@ mod tests {
     fn wheel_slices_go_clockwise_from_twelve_o_clock() {
         let svg = draw(
             &[RED, GREEN, BLUE, BLUE],
+            0,
             Layout::Wheel { hole: 0 },
             screen(100, 100),
         )
@@ -535,7 +578,13 @@ mod tests {
 
     #[test]
     fn a_holed_wheel_returns_along_the_hole() {
-        let svg = draw(&[RED, BLUE], Layout::Wheel { hole: 50 }, screen(100, 100)).unwrap();
+        let svg = draw(
+            &[RED, BLUE],
+            0,
+            Layout::Wheel { hole: 50 },
+            screen(100, 100),
+        )
+        .unwrap();
         let lines: Vec<&str> = svg.lines().collect();
         assert_eq!(
             lines[1..4],
@@ -549,12 +598,12 @@ mod tests {
 
     #[test]
     fn one_colour_is_a_whole_disc_or_ring() {
-        let disc = draw(&[RED, RED], Layout::Wheel { hole: 0 }, screen(60, 40)).unwrap();
+        let disc = draw(&[RED, RED], 0, Layout::Wheel { hole: 0 }, screen(60, 40)).unwrap();
         assert!(
             disc.contains("<circle cx=\"30\" cy=\"20\" r=\"20\" fill=\"#ff0000\"/>"),
             "{disc}"
         );
-        let ring = draw(&[BLUE], Layout::Wheel { hole: 50 }, screen(40, 40)).unwrap();
+        let ring = draw(&[BLUE], 0, Layout::Wheel { hole: 50 }, screen(40, 40)).unwrap();
         assert!(
             ring.contains(
                 "<path d=\"M0 20 a20 20 0 1 0 40 0 a20 20 0 1 0 -40 0Z M10 20 a10 10 0 1 0 20 0 a10 10 0 1 0 -20 0Z\" fill=\"#0000ff\" fill-rule=\"evenodd\"/>"
@@ -567,6 +616,7 @@ mod tests {
     fn rings_are_discs_drawn_from_the_outside_in() {
         let svg = draw(
             &[RED, GREEN, GREEN, BLUE],
+            0,
             Layout::Rings { inward: false },
             screen(120, 100),
         )
@@ -583,6 +633,7 @@ mod tests {
         // Inward, the first stripe is the outer ring.
         let inward = draw(
             &[RED, GREEN, GREEN, BLUE],
+            0,
             Layout::Rings { inward: true },
             screen(120, 100),
         )
@@ -595,7 +646,13 @@ mod tests {
         assert!(inward.contains("r=\"50\" fill=\"#ff0000\""), "{inward}");
         assert!(inward.contains("r=\"12.5\" fill=\"#0000ff\""), "{inward}");
         // One colour is one disc.
-        let one = draw(&[RED, RED], Layout::Rings { inward: false }, screen(40, 40)).unwrap();
+        let one = draw(
+            &[RED, RED],
+            0,
+            Layout::Rings { inward: false },
+            screen(40, 40),
+        )
+        .unwrap();
         assert_eq!(one.matches("<circle").count(), 1, "{one}");
         assert!(one.contains("r=\"20\" fill=\"#ff0000\""), "{one}");
     }
@@ -607,6 +664,7 @@ mod tests {
         for colours in sequences() {
             let svg = draw(
                 &colours,
+                0,
                 Layout::Rings { inward: false },
                 screen(2000, 2000),
             )
@@ -661,8 +719,56 @@ mod tests {
     }
 
     #[test]
+    fn a_grid_is_rows_of_rectangles_read_like_text() {
+        // A 3.5-second film in 1-second rows on 100 × 78: four rows 18 high,
+        // 20 apart. Red is the first half (to 1.75 s, x = 75 in row 1),
+        // green a quarter, blue the last quarter (from 2.625 s).
+        let svg = draw(
+            &[RED, RED, GREEN, BLUE],
+            3_500,
+            Layout::Grid { row_seconds: 1 },
+            screen(100, 78),
+        )
+        .unwrap();
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+        let rect = |x: &str, y: &str, width: &str, colour: &str| {
+            format!("<rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"18\" fill=\"{colour}\"/>")
+        };
+        assert_eq!(
+            rects,
+            [
+                // Row 0: all red.
+                rect("0", "0", "100", "#ff0000"),
+                // Row 1: red reaching under half of green, then green.
+                rect("0", "20", "100", "#ff0000"),
+                rect("75", "20", "25", "#00ff00"),
+                // Row 2: green's end and its reach under blue, then blue.
+                rect("0", "40", "100", "#00ff00"),
+                rect("62.5", "40", "37.5", "#0000ff"),
+                // Row 3: blue, ending with the film at x = 50.
+                rect("0", "60", "50", "#0000ff"),
+            ]
+        );
+        assert!(svg.starts_with(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"78\" viewBox=\"0 0 100 78\">"
+        ));
+        // Of unknown length, the film fills one row.
+        let one = draw(&[RED], 0, Layout::Grid { row_seconds: 60 }, screen(10, 5)).unwrap();
+        assert!(
+            one.contains("<rect x=\"0\" y=\"0\" width=\"10\" height=\"5\" fill=\"#ff0000\"/>"),
+            "{one}"
+        );
+    }
+
+    #[test]
     fn a_spiral_is_a_path_per_run_along_the_band() {
-        let svg = draw(&[RED, BLUE], Layout::Spiral { turns: 4 }, screen(100, 100)).unwrap();
+        let svg = draw(
+            &[RED, BLUE],
+            0,
+            Layout::Spiral { turns: 4 },
+            screen(100, 100),
+        )
+        .unwrap();
         let paths: Vec<&str> = svg.lines().filter(|l| l.starts_with("<path ")).collect();
         assert_eq!(paths.len(), 2, "{svg}");
         assert!(paths[0].ends_with("fill=\"#ff0000\"/>"), "{}", paths[0]);
@@ -683,11 +789,11 @@ mod tests {
     #[test]
     fn invalid_input_is_refused() {
         assert!(matches!(
-            draw(&[], Layout::Strip, screen(4, 4)),
+            draw(&[], 0, Layout::Strip, screen(4, 4)),
             Err(Error::NoColours)
         ));
         assert!(matches!(
-            draw(&[RED], Layout::Wheel { hole: 0 }, screen(0, 4)),
+            draw(&[RED], 0, Layout::Wheel { hole: 0 }, screen(0, 4)),
             Err(Error::InvalidSize { .. })
         ));
     }
@@ -705,7 +811,7 @@ mod tests {
             Layout::Rings { inward: true },
             Layout::Spiral { turns: 5 },
         ] {
-            let err = draw(&[RED], layout, size).unwrap_err();
+            let err = draw(&[RED], 0, layout, size).unwrap_err();
             assert!(matches!(err, Error::InvalidDpi(0)), "{err:?}");
             assert_eq!(
                 err.to_string(),
@@ -717,7 +823,7 @@ mod tests {
             dpi: Some(1),
             ..screen(1, 1)
         };
-        let svg = draw(&[RED], Layout::Strip, one).unwrap();
+        let svg = draw(&[RED], 0, Layout::Strip, one).unwrap();
         assert!(svg.contains("width=\"25.4mm\" height=\"25.4mm\""), "{svg}");
     }
 
@@ -726,8 +832,8 @@ mod tests {
         let colours: Vec<Srgb8> = (0..=255).map(|i| Srgb8::new(i, 255 - i, i / 3)).collect();
         let layout = Layout::Wheel { hole: 30 };
         assert_eq!(
-            draw(&colours, layout, Size::A3).unwrap(),
-            draw(&colours, layout, Size::A3).unwrap()
+            draw(&colours, 0, layout, Size::A3).unwrap(),
+            draw(&colours, 0, layout, Size::A3).unwrap()
         );
     }
 }

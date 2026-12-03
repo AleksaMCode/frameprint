@@ -1,0 +1,305 @@
+//! The grid layout: the film in rows of a fixed length of time, read like
+//! text, left to right and top to bottom, with a thin gap between rows. The
+//! number of rows shows how long the film is; the last row ends where the
+//! film does.
+
+use super::wheel::{corners_differ, paint, slice_of};
+use super::{Error, Image};
+use crate::colour::Srgb8;
+
+/// The length of a row unless told otherwise: five minutes.
+pub const DEFAULT_ROW_SECONDS: u32 = 300;
+/// The longest row accepted: an hour.
+pub const MAX_ROW_SECONDS: u32 = 3600;
+
+/// The gap between rows, as a fraction of the distance from one row to the
+/// next.
+pub const GAP: f64 = 0.1;
+
+/// Where a grid's rows sit on a `width` × `height` canvas, in pixels. Rows
+/// fill the height exactly: the gaps are only between rows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Grid {
+    /// Width of a row.
+    pub width: f64,
+    /// The distance from the top of one row to the top of the next.
+    pub pitch: f64,
+    /// Number of rows, the last one possibly partly filled.
+    pub rows: u32,
+    /// The film's length in rows: `rows` or a little less.
+    pub film_rows: f64,
+}
+
+impl Grid {
+    /// The grid for a film of `duration_ms` in rows of `row_seconds` (1 to
+    /// [`MAX_ROW_SECONDS`]) on a `width` × `height` canvas. A film of
+    /// unknown length (0) fills one row.
+    pub fn new(width: u32, height: u32, row_seconds: u32, duration_ms: u64) -> Self {
+        let row_ms = f64::from(row_seconds.clamp(1, MAX_ROW_SECONDS)) * 1000.0_f64;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "durations in milliseconds are far below 2^52"
+        )]
+        let film_rows = if duration_ms == 0 {
+            1.0_f64
+        } else {
+            duration_ms as f64 / row_ms
+        };
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "a positive whole number of rows, far below u32::MAX"
+        )]
+        let rows = film_rows.ceil().max(1.0_f64) as u32;
+        Self {
+            width: f64::from(width),
+            pitch: f64::from(height) / (f64::from(rows) - GAP),
+            rows,
+            film_rows,
+        }
+    }
+
+    /// Where the point (`x`, `y`) is in the film, as a share from 0 to 1,
+    /// or `None` off the rows (in a gap, outside the canvas or past the end).
+    pub fn share_at(&self, x: f64, y: f64) -> Option<f64> {
+        if x < 0.0_f64 || x >= self.width || y < 0.0_f64 {
+            return None;
+        }
+        let position = y / self.pitch;
+        let row = position.floor();
+        if row >= f64::from(self.rows) || position - row > 1.0_f64 - GAP {
+            return None;
+        }
+        let share = (row + x / self.width) / self.film_rows;
+        (share < 1.0_f64).then_some(share)
+    }
+
+    /// The stripe at the point (`x`, `y`), of `stripes`, or `None` off the
+    /// rows.
+    pub fn stripe_at(&self, x: f64, y: f64, stripes: usize) -> Option<usize> {
+        self.share_at(x, y).map(|share| slice_of(share, stripes))
+    }
+
+    /// The top of row `row`.
+    pub fn row_top(&self, row: u32) -> f64 {
+        f64::from(row) * self.pitch
+    }
+
+    /// The height of a row, without its gap.
+    pub fn row_height(&self) -> f64 {
+        self.pitch * (1.0_f64 - GAP)
+    }
+
+    /// The shares of the film that row `row` starts and ends at; the last
+    /// row may end at 1, before its right edge.
+    pub fn row_shares(&self, row: u32) -> (f64, f64) {
+        let start = f64::from(row) / self.film_rows;
+        let end = (f64::from(row) + 1.0_f64) / self.film_rows;
+        (start, end.min(1.0_f64))
+    }
+
+    /// The x position of `share` in row `row`.
+    pub fn x_of(&self, row: u32, share: f64) -> f64 {
+        (share * self.film_rows - f64::from(row)) * self.width
+    }
+}
+
+/// Draws a grid: the film in rows of `row_seconds` each, left to right and
+/// top to bottom, filling the `width` × `height` canvas with a thin gap
+/// between rows. Stripes are equal slices of the film's `duration_ms`, so a
+/// stripe can run on from the end of one row to the start of the next. The
+/// gaps and the rest of the last row are transparent; edges are smoothed as
+/// in a wheel.
+///
+/// # Errors
+///
+/// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
+/// outside the limits.
+pub fn grid(
+    colours: &[Srgb8],
+    duration_ms: u64,
+    width: u32,
+    height: u32,
+    row_seconds: u32,
+) -> Result<Image, Error> {
+    let grid = Grid::new(width, height, row_seconds, duration_ms);
+    let stripe_at = |x, y| grid.stripe_at(x, y, colours.len());
+    paint(
+        colours,
+        width,
+        height,
+        |x, y| corners_differ(x, y, stripe_at),
+        stripe_at,
+    )
+}
+
+/// Reads a row length such as `5m`, `90s`, `1m30s` or `5` (minutes), in
+/// seconds: 1 second to [`MAX_ROW_SECONDS`].
+///
+/// # Errors
+///
+/// A message for anything else.
+pub fn parse_row_length(text: &str) -> Result<u32, String> {
+    let invalid = || format!("expected a row length such as 5m, 90s or 1m30s, got {text:?}");
+    let trimmed = text.trim().to_ascii_lowercase();
+    let number = |part: &str| part.parse::<u32>().map_err(|_| invalid());
+    let seconds = if let Ok(minutes) = trimmed.parse::<u32>() {
+        minutes.checked_mul(60).ok_or_else(invalid)?
+    } else if let Some((minutes, rest)) = trimmed.split_once('m') {
+        let seconds = match rest {
+            "" => 0,
+            rest => number(rest.strip_suffix('s').ok_or_else(invalid)?)?,
+        };
+        number(minutes)?
+            .checked_mul(60)
+            .and_then(|minutes| minutes.checked_add(seconds))
+            .ok_or_else(invalid)?
+    } else {
+        number(trimmed.strip_suffix('s').ok_or_else(invalid)?)?
+    };
+    if (1..=MAX_ROW_SECONDS).contains(&seconds) {
+        Ok(seconds)
+    } else {
+        Err(format!(
+            "a row must be 1 second to 60 minutes long, got {text:?}"
+        ))
+    }
+}
+
+/// A row length as words, e.g. `5-minute`, `90-second`.
+pub fn describe_row_length(seconds: u32) -> String {
+    if seconds.is_multiple_of(60) {
+        format!("{}-minute", seconds / 60)
+    } else {
+        format!("{seconds}-second")
+    }
+}
+
+#[cfg(test)]
+#[expect(
+    clippy::default_numeric_fallback,
+    reason = "test values; every number is used as f64, u8 or u32"
+)]
+mod tests {
+    use super::*;
+
+    const RED: Srgb8 = Srgb8::new(255, 0, 0);
+    const BLUE: Srgb8 = Srgb8::new(0, 0, 255);
+
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
+    #[test]
+    fn rows_follow_the_film_length() {
+        // A 2-hour film in 5-minute rows: 24 rows, all full.
+        let g = Grid::new(1920, 1080, 300, 7_200_000);
+        assert_eq!(g.rows, 24);
+        assert!(close(g.film_rows, 24.0));
+        // 23 gaps between them, each a tenth of the pitch.
+        assert!(close(g.pitch * 23.9, 1080.0));
+        // A minute longer: a 25th row, a fifth filled.
+        let g = Grid::new(1920, 1080, 300, 7_260_000);
+        assert_eq!(g.rows, 25);
+        assert!(close(g.film_rows, 24.2));
+        // Unknown length, or shorter than a row: one row, the full height.
+        for duration in [0, 1_000] {
+            let g = Grid::new(100, 90, 300, duration);
+            assert_eq!(g.rows, 1);
+            assert!(close(g.row_height(), 90.0));
+        }
+        // Row lengths are kept between 1 second and an hour.
+        assert_eq!(Grid::new(100, 100, 0, 3_000).rows, 3);
+        assert_eq!(Grid::new(100, 100, 99_999, 7_200_000).rows, 2);
+    }
+
+    #[test]
+    fn the_film_reads_like_text() {
+        // Four 1-second rows of a 3.5-second film on 100 × 78 (pitch 20).
+        let g = Grid::new(100, 78, 1, 3_500);
+        assert_eq!(g.rows, 4);
+        assert!(close(g.pitch, 20.0));
+        assert!(close(g.share_at(0.0, 5.0).unwrap(), 0.0));
+        assert!(close(g.share_at(50.0, 5.0).unwrap(), 0.5 / 3.5));
+        assert!(close(g.share_at(50.0, 25.0).unwrap(), 1.5 / 3.5));
+        assert!(close(g.share_at(25.0, 65.0).unwrap(), 3.25 / 3.5));
+        // The gap below a row, and the end of the last row, are empty.
+        assert_eq!(g.share_at(50.0, 19.0), None);
+        assert_eq!(g.share_at(75.0, 65.0), None);
+        // So is everything off the canvas.
+        assert_eq!(g.share_at(-0.1, 5.0), None);
+        assert_eq!(g.share_at(100.0, 5.0), None);
+        assert_eq!(g.share_at(5.0, -0.1), None);
+        assert_eq!(g.share_at(5.0, 80.0), None);
+        assert_eq!(g.stripe_at(50.0, 25.0, 7), Some(3));
+    }
+
+    #[test]
+    fn rows_know_their_shares_and_positions() {
+        let g = Grid::new(100, 78, 1, 3_500);
+        assert_eq!(g.row_shares(0), (0.0, 1.0 / 3.5));
+        assert_eq!(g.row_shares(3), (3.0 / 3.5, 1.0));
+        assert!(close(g.x_of(1, 1.5 / 3.5), 50.0));
+        assert!(close(g.row_top(2), 40.0));
+        assert!(close(g.row_height(), 18.0));
+    }
+
+    fn rgba(image: &Image, x: u32, y: u32) -> [u8; 4] {
+        let colour = image.pixel(x, y).unwrap();
+        [colour.r, colour.g, colour.b, image.alpha(x, y).unwrap()]
+    }
+
+    #[test]
+    fn a_grid_draws_its_rows_and_leaves_the_gaps_clear() {
+        // Two stripes of a 3.5-second film in 1-second rows: red to 1.75 s,
+        // in the middle of the second row.
+        let image = grid(&[RED, BLUE], 3_500, 100, 78, 1).unwrap();
+        assert!(image.has_alpha());
+        assert_eq!(rgba(&image, 50, 5), [255, 0, 0, 255]);
+        assert_eq!(rgba(&image, 60, 25), [255, 0, 0, 255]);
+        assert_eq!(rgba(&image, 80, 25), [0, 0, 255, 255]);
+        assert_eq!(rgba(&image, 10, 65), [0, 0, 255, 255]);
+        // The gaps and the end of the last row are clear.
+        assert_eq!(rgba(&image, 50, 19), [0, 0, 0, 0]);
+        assert_eq!(rgba(&image, 90, 65), [0, 0, 0, 0]);
+        // A border inside a pixel is smoothed: on a canvas 101 wide the
+        // stripes meet at x = 75.75 in the second row.
+        let wider = grid(&[RED, BLUE], 3_500, 101, 78, 1).unwrap();
+        let [r, _, b, a] = rgba(&wider, 75, 25);
+        assert!(r > 0 && b > 0 && a == 255, "{r} {b} {a}");
+    }
+
+    #[test]
+    fn invalid_grids_are_refused() {
+        assert!(matches!(grid(&[], 1, 4, 4, 5), Err(Error::NoColours)));
+        assert!(matches!(
+            grid(&[RED], 1, 0, 4, 5),
+            Err(Error::InvalidSize { .. })
+        ));
+    }
+
+    #[test]
+    fn row_lengths_are_read_and_described() {
+        for (text, seconds) in [
+            ("5m", 300),
+            ("5", 300),
+            (" 90S ", 90),
+            ("1m30s", 90),
+            ("60m", 3600),
+            ("1s", 1),
+            ("0m1s", 1),
+        ] {
+            assert_eq!(parse_row_length(text), Ok(seconds), "{text}");
+        }
+        for bad in ["", "m", "5h", "1m30", "-5m", "1.5m", "s", "4294967295"] {
+            let err = parse_row_length(bad).unwrap_err();
+            assert!(err.starts_with("expected a row length"), "{bad}: {err}");
+        }
+        for out_of_range in ["0", "0s", "61m", "60m1s"] {
+            let err = parse_row_length(out_of_range).unwrap_err();
+            assert!(err.starts_with("a row must be 1 second"), "{err}");
+        }
+        assert_eq!(describe_row_length(300), "5-minute");
+        assert_eq!(describe_row_length(90), "90-second");
+    }
+}

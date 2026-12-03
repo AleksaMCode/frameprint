@@ -37,6 +37,7 @@ export interface SaveRequest {
   layout: Layout;
   hole: number;
   turns: number;
+  rowSeconds: number;
   size: string;
 }
 

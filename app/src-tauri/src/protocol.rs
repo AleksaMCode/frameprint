@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use frameprint_core::barcode::{self, Barcode, CropMode, Method, Mode, Options};
 use frameprint_core::dominant;
-use frameprint_core::render::{Layout, MAX_HOLE, MAX_TURNS, Size};
+use frameprint_core::render::{Layout, MAX_HOLE, MAX_ROW_SECONDS, MAX_TURNS, Size};
 use frameprint_core::video::Progress;
 use serde::{Deserialize, Serialize};
 
@@ -185,6 +185,8 @@ pub enum LayoutChoice {
     RingsIn,
     /// The strip coiled into a spiral.
     Spiral,
+    /// Rows of a fixed length of time.
+    Grid,
 }
 
 /// A request to save the latest barcode.
@@ -201,6 +203,9 @@ pub struct SaveRequest {
     /// How many times the spiral goes round (ignored for the other
     /// layouts).
     pub turns: u8,
+    /// How long a grid's row is, in seconds (ignored for the other
+    /// layouts).
+    pub row_seconds: u32,
     /// Image size: `hd`, `4k`, `a3`, `a2` or `WIDTHxHEIGHT`.
     pub size: String,
 }
@@ -221,7 +226,8 @@ impl SaveRequest {
     /// # Errors
     ///
     /// A message for a hole above [`MAX_HOLE`], turns outside 1 to
-    /// [`MAX_TURNS`] or an unknown size.
+    /// [`MAX_TURNS`], a row outside 1 second to [`MAX_ROW_SECONDS`] or an
+    /// unknown size.
     pub fn style(&self) -> Result<(Layout, Size), String> {
         if self.hole > MAX_HOLE {
             return Err(format!(
@@ -235,12 +241,21 @@ impl SaveRequest {
                 self.turns
             ));
         }
+        if !(1..=MAX_ROW_SECONDS).contains(&self.row_seconds) {
+            return Err(format!(
+                "a row must be 1 to {MAX_ROW_SECONDS} seconds long, not {}",
+                self.row_seconds
+            ));
+        }
         let layout = match self.layout {
             LayoutChoice::Strip => Layout::Strip,
             LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
             LayoutChoice::Rings => Layout::Rings { inward: false },
             LayoutChoice::RingsIn => Layout::Rings { inward: true },
             LayoutChoice::Spiral => Layout::Spiral { turns: self.turns },
+            LayoutChoice::Grid => Layout::Grid {
+                row_seconds: self.row_seconds,
+            },
         };
         Ok((layout, self.size.parse()?))
     }
@@ -380,14 +395,15 @@ mod tests {
     fn save_requests_give_a_layout_and_size() {
         let save =
             |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
-        let wheel =
-            save(json!({"path": "a.png", "layout": "wheel", "hole": 30, "turns": 5, "size": "a3"}));
+        let wheel = save(
+            json!({"path": "a.png", "layout": "wheel", "hole": 30, "turns": 5, "rowSeconds": 300, "size": "a3"}),
+        );
         assert_eq!(
             wheel.style().unwrap(),
             (Layout::Wheel { hole: 30 }, Size::A3)
         );
         let strip = save(
-            json!({"path": "a.svg", "layout": "strip", "hole": 30, "turns": 5, "size": "800x200"}),
+            json!({"path": "a.svg", "layout": "strip", "hole": 30, "turns": 5, "rowSeconds": 300, "size": "800x200"}),
         );
         assert_eq!(
             strip.style().unwrap(),
@@ -401,21 +417,22 @@ mod tests {
             )
         );
         // Rings have no hole: the wheel's setting is kept but not used.
-        let rings =
-            save(json!({"path": "a.png", "layout": "rings", "hole": 30, "turns": 5, "size": "4k"}));
+        let rings = save(
+            json!({"path": "a.png", "layout": "rings", "hole": 30, "turns": 5, "rowSeconds": 300, "size": "4k"}),
+        );
         assert_eq!(
             rings.style().unwrap(),
             (Layout::Rings { inward: false }, Size::UHD_4K)
         );
         let inward = save(
-            json!({"path": "a.png", "layout": "rings-in", "hole": 0, "turns": 5, "size": "hd"}),
+            json!({"path": "a.png", "layout": "rings-in", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "hd"}),
         );
         assert_eq!(
             inward.style().unwrap(),
             (Layout::Rings { inward: true }, Size::HD)
         );
         let spiral = save(
-            json!({"path": "a.svg", "layout": "spiral", "hole": 20, "turns": 12, "size": "a2"}),
+            json!({"path": "a.svg", "layout": "spiral", "hole": 20, "turns": 12, "rowSeconds": 300, "size": "a2"}),
         );
         assert_eq!(
             spiral.style().unwrap(),
@@ -423,18 +440,35 @@ mod tests {
         );
         for turns in [0, 51] {
             let bad = save(
-                json!({"path": "a.png", "layout": "spiral", "hole": 0, "turns": turns, "size": "hd"}),
+                json!({"path": "a.png", "layout": "spiral", "hole": 0, "turns": turns, "rowSeconds": 300, "size": "hd"}),
             );
             assert_eq!(
                 bad.style().unwrap_err(),
                 format!("the spiral must have 1 to 50 turns, not {turns}")
             );
         }
-        let holey =
-            save(json!({"path": "a.png", "layout": "wheel", "hole": 91, "turns": 5, "size": "hd"}));
+        let grid = save(
+            json!({"path": "a.png", "layout": "grid", "hole": 0, "turns": 5, "rowSeconds": 60, "size": "hd"}),
+        );
+        assert_eq!(
+            grid.style().unwrap(),
+            (Layout::Grid { row_seconds: 60 }, Size::HD)
+        );
+        for seconds in [0, 3601] {
+            let bad = save(
+                json!({"path": "a.png", "layout": "grid", "hole": 0, "turns": 5, "rowSeconds": seconds, "size": "hd"}),
+            );
+            assert_eq!(
+                bad.style().unwrap_err(),
+                format!("a row must be 1 to 3600 seconds long, not {seconds}")
+            );
+        }
+        let holey = save(
+            json!({"path": "a.png", "layout": "wheel", "hole": 91, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+        );
         assert!(holey.style().unwrap_err().contains("hole must be 0 to 90%"));
         let huge = save(
-            json!({"path": "a.png", "layout": "strip", "hole": 0, "turns": 5, "size": "giant"}),
+            json!({"path": "a.png", "layout": "strip", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "giant"}),
         );
         assert!(huge.style().unwrap_err().contains("expected hd, 4k"));
     }
