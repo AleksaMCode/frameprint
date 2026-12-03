@@ -34,6 +34,10 @@ pub struct AboutInfo {
     /// The log file, with the home folder as `~`, if there is a folder for
     /// it.
     pub log_file: Option<String>,
+    /// The folder of licence files shipped with the app (frameprint's,
+    /// FFmpeg's and those of the libraries it is built with), with the home
+    /// folder as `~`. Only installed builds have one.
+    pub licences: Option<String>,
     /// All of the above as plain text, for bug reports.
     pub details: String,
 }
@@ -84,8 +88,18 @@ impl AboutInfo {
             system: about::system(),
             ffmpeg: ffmpeg.map(FfmpegInfo::from).map_err(str::to_owned),
             log_file,
+            licences: None,
             details,
         }
+    }
+
+    /// Adds the folder of licence files, when `folder` is one.
+    #[must_use]
+    pub fn with_licences(mut self, folder: Option<&Path>) -> Self {
+        self.licences = folder
+            .filter(|folder| folder.is_dir())
+            .map(|folder| hide_home(&folder.display().to_string()));
+        self
     }
 }
 
@@ -222,6 +236,25 @@ mod tests {
         let shown = Path::new("~").join("logs").join("frameprint.log");
         assert_eq!(info.log_file, Some(shown.display().to_string()));
         assert!(info.details.ends_with(&format!("Log: {}", shown.display())));
+    }
+
+    #[test]
+    fn the_licence_folder_is_shown_only_when_it_exists() {
+        let none = AboutInfo::new(Err("not found"), None);
+        assert_eq!(none.licences, None);
+        assert_eq!(none.clone().with_licences(None).licences, None);
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = dir.path().join("licenses");
+        assert_eq!(none.clone().with_licences(Some(&missing)).licences, None);
+
+        std::fs::create_dir(&missing).unwrap();
+        let info = none.with_licences(Some(&missing));
+        assert_eq!(info.licences, Some(missing.display().to_string()));
+        let value = serde_json::to_value(&info).unwrap();
+        assert_eq!(value["licences"], missing.display().to_string());
+        // The folder is not part of a bug report.
+        assert!(!info.details.contains("licenses"));
     }
 
     #[test]

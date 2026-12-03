@@ -106,12 +106,35 @@ async fn about(app: AppHandle) -> Result<AboutInfo, String> {
 /// the async runtime.
 async fn about_info(app: &AppHandle) -> Result<AboutInfo, String> {
     let log_file = log_file(app);
+    let licences = licences_folder(app);
     tauri::async_runtime::spawn_blocking(move || {
         let ffmpeg = about::find_ffmpeg();
         AboutInfo::new(ffmpeg.as_ref().map_err(String::as_str), log_file.as_deref())
+            .with_licences(licences.as_deref())
     })
     .await
     .map_err(|err| describe(&err))
+}
+
+/// The folder of licence files the installers put next to the app, if this
+/// build has one (development builds do not).
+fn licences_folder(app: &AppHandle) -> Option<PathBuf> {
+    app.path()
+        .resource_dir()
+        .ok()
+        .map(|dir| dir.join("licenses"))
+        .filter(|dir| dir.is_dir())
+}
+
+/// Opens the folder of licence files in the file manager.
+#[tauri::command]
+async fn show_licences(app: AppHandle) -> Result<(), String> {
+    let folder = licences_folder(&app)
+        .ok_or_else(|| "this build has no licence files; installed builds do".to_owned())?;
+    tauri::async_runtime::spawn_blocking(move || logging::show_folder(&folder))
+        .await
+        .map_err(|err| describe(&err))?
+        .inspect_err(|message| log::warn!("could not show the licences: {message}"))
 }
 
 /// Copies the About panel's details, for a bug report. Done here rather
@@ -198,7 +221,8 @@ pub fn run() -> tauri::Result<()> {
             about,
             copy_details,
             open_link,
-            show_log
+            show_log,
+            show_licences
         ])
         .run(tauri::generate_context!())
 }

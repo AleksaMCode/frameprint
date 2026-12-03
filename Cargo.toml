@@ -4,7 +4,7 @@ members = ["core", "cli", "app/src-tauri", "xtask"]
 default-members = ["core", "cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 authors = ["Aleksa Majkić <aleksamcode@gmail.com>"]
 edition = "2024"
 rust-version = "1.100.1"

@@ -23,7 +23,7 @@ use crate::render::{Layout, RingWidths};
 pub struct Metadata {
     /// The video's file name without its extension, e.g. `Metropolis (1927)`.
     pub title: String,
-    /// The program and its version, e.g. `frameprint 0.1.0`.
+    /// The program and its version, e.g. `frameprint 1.0.0`.
     pub software: String,
     /// How the barcode was made, in a sentence.
     pub description: String,

@@ -178,7 +178,7 @@ fn is_up_to_date(stamp: &Path, sha256: &str, wanted: &[Wanted]) -> bool {
 }
 
 /// Opens `url` over HTTPS and reports progress on stderr.
-fn download(url: &str) -> Result<Box<dyn Read>> {
+pub fn download(url: &str) -> Result<Box<dyn Read>> {
     let response = ureq::get(url)
         .call()
         .with_context(|| format!("could not download {url}"))?;

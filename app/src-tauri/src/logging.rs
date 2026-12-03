@@ -166,6 +166,15 @@ pub fn show(file: &Path) -> Result<(), String> {
     reveal(file, dir)
 }
 
+/// Opens `dir` in the file manager.
+///
+/// # Errors
+///
+/// A message when nothing could be started.
+pub fn show_folder(dir: &Path) -> Result<(), String> {
+    open_folder(dir)
+}
+
 #[cfg(windows)]
 fn reveal(file: &Path, _dir: &Path) -> Result<(), String> {
     explorer(&explorer_arguments(file, true))

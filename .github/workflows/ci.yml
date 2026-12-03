@@ -21,8 +21,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pinned runner images (not *-latest) so the OS only changes when we bump it.
-        os: [windows-2025, ubuntu-26.04]
+        # Every system frameprint supports. Pinned runner images (not
+        # *-latest) so the OS only changes when we bump it. GitHub has no
+        # Windows 10 or 11 runners: Server 2022 shares Windows 10's base and
+        # Server 2025 Windows 11's. Ubuntu 22.04 is also where the Linux
+        # release files are built.
+        os: [windows-2022, windows-2025, ubuntu-22.04, ubuntu-26.04]
     # Bash on both systems (Git Bash on Windows). Windows otherwise runs steps
     # in PowerShell, which keeps going after a failing command and reports
     # only the last one's exit code, so a step like the frontend checks could

@@ -44,7 +44,7 @@ pub fn authors() -> impl Iterator<Item = &'static str> {
         .filter(|author| !author.is_empty())
 }
 
-/// The version, with the commit when known: `0.1.0 (commit 0a54604f1c2e)`.
+/// The version, with the commit when known: `1.0.0 (commit 0a54604f1c2e)`.
 pub fn version_line() -> String {
     match COMMIT {
         Some(commit) => format!("{VERSION} (commit {commit})"),

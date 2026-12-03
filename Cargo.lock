@@ -1252,7 +1252,7 @@ dependencies = [
 
 [[package]]
 name = "frameprint-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "frameprint-core",
  "log",
@@ -1271,7 +1271,7 @@ dependencies = [
 
 [[package]]
 name = "frameprint-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "frameprint-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "libm",
  "log",
@@ -5485,13 +5485,15 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
+ "flate2",
  "frameprint-core",
  "hex",
  "lzma-rust2",
  "serde",
+ "serde_json",
  "sha2",
  "tar",
  "tempfile",

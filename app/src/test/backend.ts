@@ -78,7 +78,7 @@ export interface Call {
 
 export const ABOUT: AboutInfo = {
   name: "frameprint",
-  version: "0.1.0",
+  version: "1.0.0",
   commit: "72bc3d623c98",
   authors: ["Aleksa Majkić <aleksamcode@gmail.com>"],
   licence: "MIT",
@@ -94,7 +94,8 @@ export const ABOUT: AboutInfo = {
     },
   },
   logFile: "~\\AppData\\Local\\frameprint\\logs\\frameprint.log",
-  details: "frameprint 0.1.0 (commit 72bc3d623c98)\nSystem: windows x86_64",
+  licences: "~\\AppData\\Local\\frameprint\\licenses",
+  details: "frameprint 1.0.0 (commit 72bc3d623c98)\nSystem: windows x86_64",
 };
 
 export class FakeBackend {
@@ -124,9 +125,11 @@ export class FakeBackend {
   beginGate: Promise<void> | null = null;
   /** Why showing the log fails, if it does. */
   showLogError: string | null = null;
+  /** Why showing the licence files fails, if it does. */
+  showLicencesError: string | null = null;
   /** Why opening a link fails, if it does. */
   openLinkError: string | null = null;
-  /** While set, opening a link, copying and showing the log wait for it. */
+  /** While set, opening a link, copying and showing the log or licences wait for it. */
   actionGate: Promise<void> | null = null;
 
   /** Replaces Tauri's IPC with this backend. */
@@ -237,6 +240,8 @@ export class FakeBackend {
         return this.#action(this.openLinkError);
       case "show_log":
         return this.#action(this.showLogError);
+      case "show_licences":
+        return this.#action(this.showLicencesError);
       case "plugin:log|log":
         return null;
       default:

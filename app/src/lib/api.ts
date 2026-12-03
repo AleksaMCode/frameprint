@@ -141,6 +141,8 @@ export interface AboutInfo {
   ffmpeg: { Ok: FfmpegInfo } | { Err: string };
   /** The log file, with the home folder as ~; null when there is no folder for it. */
   logFile: string | null;
+  /** The folder of licence files shipped with the app; null in development builds. */
+  licences: string | null;
   /** All of it as plain text, for bug reports. */
   details: string;
 }
@@ -166,4 +168,9 @@ export function openLink(link: Link): Promise<void> {
 /** Shows the log file in the file manager. */
 export function showLog(): Promise<void> {
   return invoke("show_log");
+}
+
+/** Opens the folder of licence files in the file manager. */
+export function showLicences(): Promise<void> {
+  return invoke("show_licences");
 }

@@ -1,4 +1,4 @@
-<!-- Made with frameprint 0.1.0 -->
+<!-- Made with frameprint 1.0.0 -->
 <svg xmlns="http://www.w3.org/2000/svg" width="61" height="47" viewBox="0 0 61 47">
 <title>testsrc-dominant</title>
 <desc>A movie barcode of testsrc-dominant.mkv (0:02): 50 stripes in squares from the centre outward, each the average colour of its frames, from every frame, not cropped.</desc>
@@ -12,7 +12,7 @@
    <dc:title><rdf:Alt><rdf:li xml:lang="x-default">testsrc-dominant</rdf:li></rdf:Alt></dc:title>
    <dc:description><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of testsrc-dominant.mkv (0:02): 50 stripes in squares from the centre outward, each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></dc:description>
    <exif:UserComment><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of testsrc-dominant.mkv (0:02): 50 stripes in squares from the centre outward, each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></exif:UserComment>
-   <xmp:CreatorTool>frameprint 0.1.0</xmp:CreatorTool>
+   <xmp:CreatorTool>frameprint 1.0.0</xmp:CreatorTool>
   </rdf:Description>
  </rdf:RDF>
 </x:xmpmeta>

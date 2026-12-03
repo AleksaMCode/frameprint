@@ -17,6 +17,9 @@ export default defineConfig({
     emptyOutDir: true,
     // WebView2 (Windows) and WebKitGTK (Linux) both support ES2022.
     target: "es2022",
+    // The licences of the packages bundled into the window, which
+    // `cargo xtask package` adds to the third-party licence file.
+    license: { fileName: ".vite/licenses.json" },
   },
   test: {
     projects: [

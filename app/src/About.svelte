@@ -73,9 +73,10 @@
     });
   }
 
-  function showLog(): void {
+  /** Runs a file manager action; its failure is shown while this opening lasts. */
+  function act(action: () => Promise<void>): void {
     const current = thisOpening();
-    api.showLog().catch((reason: unknown) => {
+    action().catch((reason: unknown) => {
       if (current()) {
         error = api.errorMessage(reason);
       }
@@ -172,13 +173,30 @@
               type="button"
               class="link after-text"
               onclick={() => {
-                showLog();
+                act(api.showLog);
               }}
             >
               Show
             </button>
           {:else}
             <span class="muted">no folder for it on this system</span>
+          {/if}
+        </dd>
+        <dt>Third party</dt>
+        <dd>
+          {#if info.licences}
+            Licences of FFmpeg and the libraries frameprint is built with
+            <button
+              type="button"
+              class="link after-text"
+              onclick={() => {
+                act(api.showLicences);
+              }}
+            >
+              Show
+            </button>
+          {:else}
+            <span class="muted">licences are included in installed builds</span>
           {/if}
         </dd>
       </dl>

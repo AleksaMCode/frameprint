@@ -38,7 +38,7 @@ const devTools = cdp as unknown as () => {
 /** Mounts the panel, opened. */
 async function openPanel(): Promise<void> {
   await render(About, { open: true });
-  await expect.element(page.getByText(/^Version 0\.1\.0/)).toBeVisible();
+  await expect.element(page.getByText(/^Version 1\.0\.0/)).toBeVisible();
 }
 
 describe("the About panel", () => {
@@ -193,8 +193,29 @@ describe("the About panel", () => {
     await expect.element(page.getByText("no file manager")).toBeVisible();
   });
 
+  it("shows the folder of licence files in the file manager", async () => {
+    await openPanel();
+    const licences = page.getByRole("definition").filter({ hasText: "Licences of FFmpeg" });
+    await expect
+      .element(licences)
+      .toMatchTextContent(/^Licences of FFmpeg and the libraries frameprint is built with\s+Show$/);
+    await licences.getByRole("button", { name: "Show" }).click();
+    expect(backend.sent("show_licences")).toHaveLength(1);
+
+    backend.showLicencesError = "no file manager";
+    await licences.getByRole("button", { name: "Show" }).click();
+    await expect.element(page.getByText("no file manager")).toBeVisible();
+  });
+
+  it("says development builds have no licence files", async () => {
+    backend.about = { ...ABOUT, licences: null };
+    await openPanel();
+    await expect.element(page.getByText("licences are included in installed builds")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "Show", exact: true })).toBeVisible();
+  });
+
   it("says when the system has no folder for the log", async () => {
-    backend.about = { ...ABOUT, logFile: null };
+    backend.about = { ...ABOUT, logFile: null, licences: null };
     await openPanel();
     await expect.element(page.getByText("no folder for it on this system")).toBeVisible();
     await expect
@@ -205,7 +226,7 @@ describe("the About panel", () => {
   it("copies the details for a bug report, or says it could not", async () => {
     await openPanel();
     await expect
-      .element(page.getByText(/frameprint 0\.1\.0 \(commit 72bc3d623c98\)/))
+      .element(page.getByText(/frameprint 1\.0\.0 \(commit 72bc3d623c98\)/))
       .toBeVisible();
     await page.getByRole("button", { name: "Copy details" }).click();
     await expect.element(page.getByRole("status")).toHaveTextContent("Copied.");
@@ -300,15 +321,17 @@ describe("the About panel", () => {
   for (const [action, fail] of [
     ["a link", () => (backend.openLinkError = "no browser")],
     ["Show log", () => (backend.showLogError = "no browser")],
+    ["Show licences", () => (backend.showLicencesError = "no browser")],
   ] as const) {
     it(`ignores ${action} failing after the panel was closed and opened again`, async () => {
       fail();
       const release = holdActions();
       const panel = await render(About, { open: true });
-      const button =
-        action === "a link"
-          ? page.getByRole("button", { name: "github.com/AleksaMCode/frameprint" })
-          : page.getByRole("button", { name: "Show", exact: true });
+      const button = {
+        "a link": page.getByRole("button", { name: "github.com/AleksaMCode/frameprint" }),
+        "Show log": page.getByRole("button", { name: "Show", exact: true }).first(),
+        "Show licences": page.getByRole("button", { name: "Show", exact: true }).last(),
+      }[action];
       await button.click();
       await page.getByRole("button", { name: "Close" }).click();
 
@@ -356,7 +379,7 @@ describe("the About panel", () => {
       range.selectNodeContents(dd);
       return Math.round(range.getClientRects()[0]?.left ?? -1);
     });
-    expect(starts).toHaveLength(5);
+    expect(starts).toHaveLength(6);
     expect(new Set(starts).size).toBe(1);
   });
 });
