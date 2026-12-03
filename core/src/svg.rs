@@ -1,7 +1,8 @@
 //! Barcodes as SVG: coloured shapes, so they print sharply at any size.
 //!
 //! Neighbouring stripes of the same colour become one shape, and every
-//! number is written with at most three decimals, so the same barcode always
+//! number is written with a fixed number of decimals (three, or more for a
+//! grid whose rows are thinner than a pixel), so the same barcode always
 //! gives the same text.
 
 use std::f64::consts::TAU;
@@ -108,7 +109,12 @@ fn millimetres(pixels: u32, dpi: u32) -> f64 {
 
 /// A number with at most three decimals and no trailing zeros, e.g. `12.5`.
 fn num(value: f64) -> String {
-    let text = format!("{value:.3}");
+    num_to(value, 3)
+}
+
+/// A number with at most `decimals` decimals and no trailing zeros.
+fn num_to(value: f64, decimals: usize) -> String {
+    let text = format!("{value:.decimals$}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     if text == "-0" {
         "0".to_owned()
@@ -335,6 +341,8 @@ fn squares(colours: &[Srgb8], size: Size) -> String {
 fn grid(colours: &[Srgb8], duration_ms: u64, size: Size, row_seconds: u32) -> String {
     let grid = Grid::new(size.width, size.height, row_seconds, duration_ms);
     let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
+    let decimals = decimals_for(grid.pitch);
+    let num = |value: f64| num_to(value, decimals);
     let height = num(grid.row_height());
     let pieces = band_pieces(colours);
     for row in 0..grid.rows {
@@ -353,6 +361,22 @@ fn grid(colours: &[Srgb8], duration_ms: u64, size: Size, row_seconds: u32) -> St
     }
     svg.push_str("</svg>\n");
     svg
+}
+
+/// Decimals that write a drawing whose smallest length is `smallest` as
+/// closely as three decimals write one of a pixel or more: three, plus one
+/// for each tenfold that `smallest` falls short of 1. Many rows on a short
+/// canvas are far thinner than a thousandth of a pixel, and would otherwise
+/// be written 0 high, which viewers do not draw, however far they zoom in.
+fn decimals_for(smallest: f64) -> usize {
+    let mut decimals = 3;
+    let mut scaled = smallest;
+    // f64 holds about 17 significant digits; more decimals add nothing.
+    while scaled > 0.0_f64 && scaled < 1.0_f64 && decimals < 20 {
+        scaled *= 10.0_f64;
+        decimals += 1;
+    }
+    decimals
 }
 
 /// The pieces (from [`band_pieces`]) a grid row from share `row_start` to
@@ -579,6 +603,22 @@ mod tests {
         assert_eq!(num(-0.000_1), "0");
         assert_eq!(num(-1.25), "-1.25");
         assert_eq!(num(0.0), "0");
+        assert_eq!(num_to(0.000_249_993, 7), "0.00025");
+        assert_eq!(num_to(-0.000_000_01, 7), "0");
+    }
+
+    #[test]
+    fn small_lengths_get_a_decimal_for_each_tenfold_below_one() {
+        assert_eq!(decimals_for(20.0), 3);
+        assert_eq!(decimals_for(1.0), 3);
+        assert_eq!(decimals_for(0.5), 4);
+        assert_eq!(decimals_for(0.1), 4);
+        assert_eq!(decimals_for(0.099), 5);
+        // An hour in one-second rows, one pixel high.
+        assert_eq!(decimals_for(1.0 / 3599.9), 7);
+        // Nothing to scale, and no end of decimals for the vanishingly small.
+        assert_eq!(decimals_for(0.0), 3);
+        assert_eq!(decimals_for(1e-300), 20);
     }
 
     #[test]
@@ -1119,6 +1159,49 @@ mod tests {
             one.contains("<rect x=\"0\" y=\"0\" width=\"10\" height=\"5\" fill=\"#ff0000\"/>"),
             "{one}"
         );
+    }
+
+    #[test]
+    fn rows_thinner_than_a_thousandth_keep_their_height_and_place() {
+        // An hour in one-second rows on 100 × 1: 3600 rows, each a pitch of
+        // 1 / 3599.9 apart and nine tenths of that high (about 0.00025).
+        let svg = draw(
+            &[RED, BLUE],
+            3_600_000,
+            Layout::Grid { row_seconds: 1 },
+            screen(100, 1),
+        )
+        .unwrap();
+        let grid = Grid::new(100, 1, 1, 3_600_000);
+        let attribute = |line: &str, name: &str| -> f64 {
+            line.split(&format!(" {name}=\""))
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+        assert_eq!(rects.len(), 3600, "a rect per row");
+        for line in &rects {
+            let height = attribute(line, "height");
+            assert!(
+                (height - grid.row_height()).abs() < grid.row_height() / 1000.0,
+                "{line}"
+            );
+        }
+        // Every row starts where the PNG's does, to within a thousandth of
+        // its height.
+        let mut row = 0;
+        for line in rects.iter().filter(|l| l.ends_with("#ff0000\"/>")) {
+            let top = attribute(line, "y");
+            assert!(
+                (top - grid.row_top(row)).abs() < grid.row_height() / 1000.0,
+                "row {row}: {line}"
+            );
+            row += 1;
+        }
+        assert_eq!(row, 1800, "red fills the first half hour");
     }
 
     #[test]
