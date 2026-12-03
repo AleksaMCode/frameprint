@@ -1,4 +1,5 @@
-// Runs a quick keyframe preview, then the full render that replaces it.
+// Runs a quick keyframe preview, then the full render that replaces it (or
+// only the full render, when asked).
 // Starting again, or stopping, makes everything from the older run silent:
 // its progress, results and errors are dropped.
 
@@ -33,8 +34,11 @@ export type RenderFunction = (
   wanted: () => boolean,
 ) => Promise<RenderResult>;
 
-/** The modes run, in order. */
+/** The modes run, in order, with the quick preview first. */
 export const MODES: readonly Mode[] = ["quick", "full"];
+
+/** The modes run without the quick preview. */
+export const FULL_ONLY: readonly Mode[] = ["full"];
 
 export class Pipeline {
   readonly #render: RenderFunction;
@@ -47,14 +51,17 @@ export class Pipeline {
     this.#events = events;
   }
 
-  /** Renders `request` quickly, then fully, replacing any earlier run. */
-  async run(request: Omit<RenderRequest, "mode">): Promise<void> {
+  /**
+   * Renders `request` in each of `modes` in turn, quickly then fully by
+   * default, replacing any earlier run.
+   */
+  async run(request: Omit<RenderRequest, "mode">, modes: readonly Mode[] = MODES): Promise<void> {
     this.#generation += 1;
     const mine = this.#generation;
     const current = (): boolean => mine === this.#generation;
     this.#running = true;
     try {
-      await this.#modes(request, current);
+      await this.#modes(request, modes, current);
     } finally {
       if (current()) {
         this.#running = false;
@@ -62,8 +69,12 @@ export class Pipeline {
     }
   }
 
-  async #modes(request: Omit<RenderRequest, "mode">, current: () => boolean): Promise<void> {
-    for (const mode of MODES) {
+  async #modes(
+    request: Omit<RenderRequest, "mode">,
+    modes: readonly Mode[],
+    current: () => boolean,
+  ): Promise<void> {
+    for (const mode of modes) {
       this.#events.status({ mode, framesDone: 0, framesExpected: 0, decoding: false });
       try {
         const result = await this.#render(

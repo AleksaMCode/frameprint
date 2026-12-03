@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Progress, RenderRequest, RenderResult } from "./api";
-import { Pipeline, type PipelineEvents, type Status } from "./pipeline";
+import { FULL_ONLY, Pipeline, type PipelineEvents, type Status } from "./pipeline";
 
 const REQUEST: Omit<RenderRequest, "mode"> = {
   input: "film.mkv",
@@ -78,6 +78,24 @@ describe("Pipeline", () => {
       null,
     ]);
     expect(events.errors).toEqual([]);
+  });
+
+  it("goes straight to the full render without the quick preview", async () => {
+    const fake = new FakeRender();
+    const events = recorder();
+    const pipeline = new Pipeline(fake.render, events);
+    const done = pipeline.run(REQUEST, FULL_ONLY);
+    await settle();
+    expect(fake.calls.map((call) => call.request.mode)).toEqual(["full"]);
+    expect(events.statuses).toEqual([
+      { mode: "full", framesDone: 0, framesExpected: 0, decoding: false },
+    ]);
+    fake.calls[0]?.finish(result("full", "#0000ff"));
+    await done;
+    expect(events.results).toEqual([result("full", "#0000ff")]);
+    expect(events.statuses.at(-1)).toBeNull();
+    expect(fake.calls).toHaveLength(1);
+    expect(pipeline.running).toBe(false);
   });
 
   it("drops everything from a run that was replaced", async () => {

@@ -36,7 +36,7 @@ async function openFilm(): Promise<void> {
   await expect.poll(() => backend.renders.length).toBe(1);
 }
 
-/** Opens the Advanced section, where the stripe count, start and end are. */
+/** Opens the Advanced section, where the stripe count, start, end and quick preview are. */
 async function openAdvanced(): Promise<void> {
   await page.getByText("Advanced", { exact: true }).click();
   await expect.element(page.getByRole("spinbutton", { name: "Stripes" })).toBeVisible();
@@ -199,6 +199,45 @@ describe("the main window", () => {
     await expect.poll(() => backend.renders.length).toBe(2);
     expect(backend.latest.request).toMatchObject({ crop: "off", mode: "quick" });
     await expect.element(page.getByText(/^Quick preview\s+·/)).not.toBeInTheDocument();
+  });
+
+  it("skips the quick preview when it is turned off, from the next render on", async () => {
+    await render(App);
+    await openAdvanced();
+    const quick = page.getByRole("checkbox", { name: "Quick preview first" });
+    await expect.element(quick).toBeChecked();
+    await quick.click();
+    await expect.element(quick).not.toBeChecked();
+
+    // Off: a video is rendered in full only, with nothing to save until done.
+    await page.getByRole("button", { name: "Open video…" }).click();
+    await expect.poll(() => backend.renders.length).toBe(1);
+    expect(backend.latest.request.mode).toBe("full");
+    for (const name of SAVE_BUTTONS) {
+      await expect.element(page.getByRole("button", { name })).toBeDisabled();
+    }
+    backend.latest.finish(["#0000ff"]);
+    await expect.element(page.getByRole("button", { name: "PNG" })).toBeEnabled();
+    expect(pixelAt(0.5)).toEqual([0, 0, 255, 255]);
+    await settle();
+    expect(backend.renders).toHaveLength(1);
+
+    // Changing it starts nothing; it applies to the next render.
+    await quick.click();
+    await settle();
+    expect(backend.renders).toHaveLength(1);
+    await page.getByRole("combobox", { name: "Stripe colour" }).selectOptions("dominant");
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request).toMatchObject({ method: "dominant", mode: "quick" });
+
+    // Turned off during a quick preview, the run going on carries on: no
+    // cancel, and the full render follows.
+    await quick.click();
+    await settle();
+    expect(backend.sent("cancel")).toHaveLength(0);
+    backend.latest.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(3);
+    expect(backend.latest.request.mode).toBe("full");
   });
 
   it("offers no Cancel while a replacement waits to start", async () => {
@@ -371,12 +410,12 @@ describe("the main window", () => {
     expect(backend.renders).toHaveLength(2);
   });
 
-  it("keeps the stripe count, start and end in a section collapsed at first", async () => {
+  it("keeps the stripe count, start, end and quick preview in a section collapsed at first", async () => {
     await openFilm();
     const advanced = page.getByText("Advanced", { exact: true });
     // Closed, its fields are hidden (and so not found by their roles).
     const fields = [...document.querySelectorAll(".advanced input")];
-    expect(fields).toHaveLength(3);
+    expect(fields).toHaveLength(4);
     for (const field of fields) {
       await expect.element(page.elementLocator(field)).not.toBeVisible();
     }
@@ -407,7 +446,7 @@ describe("the main window", () => {
       await shape.selectOptions(option.value);
       // Never sideways: the longest option fits.
       expect(sidebar.scrollWidth, option.value).toBe(sidebar.clientWidth);
-      const widths = [...sidebar.querySelectorAll("select, input")].map(
+      const widths = [...sidebar.querySelectorAll("select, input:not([type='checkbox'])")].map(
         (control) => control.getBoundingClientRect().width,
       );
       expect(new Set(widths), option.value).toEqual(new Set([open.getBoundingClientRect().width]));

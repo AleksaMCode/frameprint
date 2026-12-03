@@ -13,7 +13,7 @@
     saveName,
     uprightLabel,
   } from "./lib/format";
-  import { Pipeline, type Status } from "./lib/pipeline";
+  import { FULL_ONLY, MODES, Pipeline, type Status } from "./lib/pipeline";
   import { checkSize, MAX_SIDE, sideValid } from "./lib/size";
 
   const VIDEO_EXTENSIONS = [
@@ -84,6 +84,9 @@
   let layout = $state<Layout>("strip");
   let hole = $state(20);
   let ringWidth = $state<"equal" | "area">("equal");
+  // A rough barcode from keyframes before the full one; read when a render
+  // starts, so changing it applies to the next render and starts none.
+  let quickPreview = $state(true);
   let turns = $state(5);
   let rowSeconds = $state(300);
   let size = $state<string>("hd");
@@ -166,7 +169,7 @@
     const timer = setTimeout(() => {
       error = "";
       notice = "";
-      void pipeline.run(request);
+      void pipeline.run(request, quickPreview ? MODES : FULL_ONLY);
     }, 250);
     return () => {
       clearTimeout(timer);
@@ -453,6 +456,13 @@
             bind:value={end}
             class:invalid={!endValid}
           />
+        </label>
+        <label
+          class="check"
+          title="Show a rough barcode from keyframes within seconds, then replace it with the full one. Off: wait for the full one only."
+        >
+          <input type="checkbox" bind:checked={quickPreview} />
+          Quick preview first
         </label>
       </div>
     </details>

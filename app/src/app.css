@@ -228,6 +228,22 @@ input.invalid {
   border-color: var(--error);
 }
 
+/* A checkbox sits beside its label, not above it, in the accent colour. */
+label.check {
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}
+
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
 /* Under the custom size's fields, when together they are too large. */
 .size-note {
   margin: -6px 0 0;
