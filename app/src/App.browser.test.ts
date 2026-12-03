@@ -552,6 +552,61 @@ describe("the main window", () => {
     expect(backend.renders).toHaveLength(1);
   });
 
+  it("says a render was cancelled, and renders it again on request", async () => {
+    await render(App);
+    await page.getByRole("button", { name: "Open video…" }).click();
+    // While a render starts, the pane shows no "Waiting…" of its own.
+    expect(document.querySelector(".empty")?.textContent.trim()).toBe("");
+    await expect.poll(() => backend.renders.length).toBe(1);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await expect.element(page.getByText("Rendering cancelled.")).toBeVisible();
+    await expect
+      .element(page.getByText("Changing a colour setting starts it again too."))
+      .toBeVisible();
+    await expect.element(page.getByText("Waiting…")).not.toBeInTheDocument();
+
+    await page.getByRole("button", { name: "Render again" }).click();
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request).toMatchObject({ input: "C:\\films\\film.mkv", mode: "quick" });
+    await expect.element(page.getByText("Rendering cancelled.")).not.toBeInTheDocument();
+
+    // A colour setting starts it again too, and clears the message.
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await expect.element(page.getByText("Rendering cancelled.")).toBeVisible();
+    await page.getByRole("combobox", { name: "Black bars" }).selectOptions("off");
+    await expect.poll(() => backend.renders.length).toBe(3);
+    await expect.element(page.getByText("Rendering cancelled.")).not.toBeInTheDocument();
+  });
+
+  it("says what is shown when the full render is cancelled after the preview", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await expect
+      .element(page.getByText("Rendering cancelled · showing the quick preview"))
+      .toBeVisible();
+    expect(pixelAt(0.5)).toEqual([255, 0, 0, 255]);
+    await page.getByRole("button", { name: "Render again" }).click();
+    await expect.poll(() => backend.renders.length).toBe(3);
+    await expect.element(page.getByText(/^Rendering cancelled/)).not.toBeInTheDocument();
+
+    // Cancelled after a setting changed, the barcode from before stays.
+    backend.latest.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(4);
+    backend.latest.finish(["#ff0000"]);
+    await page.getByRole("combobox", { name: "Black bars" }).selectOptions("off");
+    await expect.poll(() => backend.renders.length).toBe(5);
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await expect
+      .element(page.getByText("Rendering cancelled · showing the barcode from before"))
+      .toBeVisible();
+  });
+
   it("numbers each render before sending it", async () => {
     await openFilm();
     expect(backend.calls.map((call) => call.cmd).filter((cmd) => cmd.includes("render"))).toEqual([

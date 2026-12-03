@@ -80,6 +80,9 @@
   let end = $state("");
   /** Bumped to render the same video again, e.g. after a cancel. */
   let attempt = $state(0);
+  // Whether the last run was stopped with Cancel: the pane then says so and
+  // offers to render again. Cleared as soon as a new run starts.
+  let cancelled = $state(false);
   // How to show and save it.
   let layout = $state<Layout>("strip");
   let hole = $state(20);
@@ -169,6 +172,7 @@
     const timer = setTimeout(() => {
       error = "";
       notice = "";
+      cancelled = false;
       void pipeline.run(request, quickPreview ? MODES : FULL_ONLY);
     }, 250);
     return () => {
@@ -241,6 +245,7 @@
   function choose(path: string): void {
     if (path !== input) {
       result = null;
+      cancelled = false;
       input = path;
     } else if (!pipeline.running) {
       attempt += 1;
@@ -266,6 +271,17 @@
     if (pipeline.stop()) {
       await api.cancel();
     }
+  }
+
+  /** Cancel: stops the run and says so, offering to render again. */
+  function cancel(): void {
+    cancelled = true;
+    void stop();
+  }
+
+  /** Renders the video shown again, with the current settings. */
+  function renderAgain(): void {
+    attempt += 1;
   }
 
   /**
@@ -562,8 +578,10 @@
         <div class="empty">
           {#if input === null}
             <p>Open or drop a video to see its barcode.</p>
-          {:else if status === null && !error}
-            <p>Waiting…</p>
+          {:else if cancelled}
+            <p>Rendering cancelled.</p>
+            <button type="button" onclick={renderAgain}>Render again</button>
+            <p class="hint-small">Changing a colour setting starts it again too.</p>
           {/if}
         </div>
       {/if}
@@ -579,7 +597,7 @@
             max="100"
             value={status.decoding ? percent(status.framesDone, status.framesExpected) : undefined}
           ></progress>
-          <button type="button" onclick={stop}>Cancel</button>
+          <button type="button" onclick={cancel}>Cancel</button>
         </div>
       {/if}
       {#if error}
@@ -597,6 +615,15 @@
         </p>
       {:else if notice}
         <p class="notice">{notice}</p>
+      {:else if cancelled && result !== null && status === null}
+        <p class="notice">
+          <span>
+            Rendering cancelled · showing {result.mode === "quick"
+              ? "the quick preview"
+              : "the barcode from before"}
+          </span>
+          <button type="button" class="link after-text" onclick={renderAgain}>Render again</button>
+        </p>
       {/if}
       {#if result !== null}
         <p class="details">
