@@ -24,12 +24,17 @@ Turns a film into a *film barcode*: every slice of time becomes one coloured str
   - [Average or dominant colour](#average-or-dominant-colour)
   - [Layouts](#layouts)
 - [Install](#install)
+  - [Windows](#windows)
+  - [Linux](#linux)
+  - [Command-line tool](#command-line-tool)
+  - [Checking a download](#checking-a-download)
 - [Using the app](#using-the-app)
   - [Colours](#colours)
   - [Layout](#layout)
   - [Advanced](#advanced)
   - [Save](#save)
 - [Command line](#command-line)
+- [Building from source](#building-from-source)
 - [Licence](#licence)
 
 ## What it does
@@ -140,7 +145,51 @@ Turns a film into a *film barcode*: every slice of time becomes one coloured str
 </table>
 
 ## Install
-<!-- Installers and downloads will be listed here. -->
+Download the file for your system from the [latest release](https://github.com/AleksaMCode/frameprint/releases/latest). frameprint runs on **Windows 10 and 11** and on **Linux** (x64; Ubuntu 22.04 and newer, and other distributions of the same age or newer). FFmpeg comes with every download, so there is nothing else to install.
+
+| System | File |
+|---|---|
+| Windows | `frameprint_1.0.0_x64-setup.exe`, the installer |
+| Linux, any distribution | `frameprint_1.0.0_amd64.AppImage`, one file that runs without installing |
+| Ubuntu, Debian and others with `apt` | `frameprint_1.0.0_amd64.deb` |
+| Command line only | `frameprint-cli_1.0.0_windows_x64.zip` or `frameprint-cli_1.0.0_linux_x64.tar.gz` |
+
+### Windows
+Run the installer. It installs frameprint for your account only, in `%LOCALAPPDATA%\frameprint`, so it doesn't ask for an administrator's password, and adds it to the Start menu. Uninstall it from *Settings → Apps*; tick *Delete the application data* to remove its log too.
+
+The installer isn't signed yet, so Windows may stop it with **"Windows protected your PC"**. That is Microsoft SmartScreen, which warns about programs it hasn't seen from a known publisher, not a sign that something is wrong. Click **More info**, check that the app is `frameprint_1.0.0_x64-setup.exe`, and click **Run anyway**. You can [check the download](#checking-a-download) first.
+
+### Linux
+**AppImage:** make the file executable and run it, from a terminal:
+
+```sh
+chmod +x frameprint_1.0.0_amd64.AppImage
+./frameprint_1.0.0_amd64.AppImage
+```
+
+or in the file manager, under *Properties → Permissions → Allow executing file as program*. AppImages need FUSE 2. If it doesn't start, install it: `sudo apt install libfuse2t64` on Ubuntu 24.04 and newer, `sudo apt install libfuse2` on Ubuntu 22.04.
+
+**`.deb`:** install it with `apt`, which also installs the libraries it needs:
+
+```sh
+sudo apt install ./frameprint_1.0.0_amd64.deb
+```
+
+frameprint then appears among your applications. Remove it with `sudo apt remove frameprint`.
+
+### Command-line tool
+Unpack the zip or tar.gz anywhere and run `frameprint-cli` from that folder (see [Command line](#command-line)). Keep `ffmpeg` and `ffprobe` next to it, as it uses them to read videos. To run it from anywhere, add the folder to your `PATH`.
+
+### Checking a download
+Every release has a `SHA256SUMS` file with the checksum of each download. To check a file, compare its checksum with the one listed:
+
+```powershell
+Get-FileHash frameprint_1.0.0_x64-setup.exe   # Windows (PowerShell)
+```
+
+```sh
+sha256sum --check --ignore-missing SHA256SUMS   # Linux, in the folder with the downloads
+```
 
 ## Using the app
 Open a video with **Open video…** or drop it on the window. The barcode appears on the right and is redrawn as you change the settings in the sidebar. Settings that change the colours read the film again; the layout and the size only redraw it.
@@ -194,7 +243,33 @@ frameprint-cli film.mkv -o poster.png --size a2 --start 1:30 --end -5m
 
 The first writes an HD strip of average colours. The second writes a wheel of dominant colours as both PNG and SVG, from a single read of the film. The third makes an A2 print at 300 DPI, skipping the first minute and a half and the last five minutes. Run `frameprint-cli --help` for every option.
 
+## Building from source
+To build frameprint yourself instead of using a download, you need:
+
+- **Rust**, through [rustup](https://rustup.rs). The pinned version (in `rust-toolchain.toml`) is installed on the first build.
+- **Node.js 26.13.0** (in `app/.node-version`) with npm, for the app's window.
+- **On Windows:** the [Visual Studio Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with *Desktop development with C++*. WebView2 is already part of Windows 10 and 11.
+- **On Linux:** the libraries the app is built with. On Ubuntu:
+
+  ```sh
+  sudo apt install build-essential libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+  ```
+- **make**, optional: each make target below runs plain `cargo` and `npm` commands, listed in the [Makefile](./Makefile).
+
+Then, in the cloned repository:
+
+```sh
+cargo xtask fetch-ffmpeg     # download the pinned LGPL FFmpeg build (checksum checked)
+make app-dev                 # run the app, reloading on changes
+make test                    # run every test
+cargo run --release --package frameprint-cli -- film.mkv -o barcode.png
+```
+
+`cargo xtask fetch-ffmpeg` puts FFmpeg in `app/src-tauri/binaries/`, where the app and the command-line tool find it while developing. Nothing is installed system-wide.
+
+**Building the release files.** `cargo xtask package` (or `make package`) builds the downloads for the system it runs on into `release/<version>/`, with their `SHA256SUMS`: on Windows the installer and the command-line zip, on Linux the AppImage, the `.deb` and the command-line tar.gz. It needs [cargo-about](https://github.com/EmbarkStudios/cargo-about), which lists the licences of the Rust crates frameprint ships; install it once with `make package-tools`. Linux downloads should be built on Ubuntu 22.04 (for example in a virtual machine or a container), because a Linux program runs on newer systems than the one it was built on, but not on older ones; the command warns when the system is newer. How a release is built, tested and published is described in [docs/RELEASING.md](./docs/RELEASING.md).
+
 ## Licence
 frameprint is released under the [MIT licence](./LICENSE).
 
-It uses [FFmpeg](https://ffmpeg.org), licensed under the LGPL, to read videos. The app ships an LGPL build of FFmpeg; its version, licence and source are listed in the app's About panel and in `frameprint-cli --version`.
+It uses [FFmpeg](https://ffmpeg.org), licensed under the LGPL 3.0 or later, to read videos. The downloads ship an LGPL build of FFmpeg, which frameprint runs as a separate program and does not change. Its version, licence and source are listed in the app's About panel and in `frameprint-cli --version`, and a copy of its source is kept on the [releases page](https://github.com/AleksaMCode/frameprint/releases). The texts of FFmpeg's licences are in [licenses/](./licenses). Every download also has a `licenses` folder with frameprint's licence, an FFmpeg notice and the licences of the libraries frameprint is built with.
