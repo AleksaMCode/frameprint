@@ -227,6 +227,29 @@ fn quick_then_full_render_and_save() {
         .read_info()
         .unwrap();
     assert_eq!((reader.info().width, reader.info().height), (8, 2));
+    // The file says what it is: the video's name, the program, and how the
+    // last render (the full one) was made.
+    let text: Vec<(&str, &str)> = reader
+        .info()
+        .uncompressed_latin1_text
+        .iter()
+        .map(|chunk| (chunk.keyword.as_str(), chunk.text.as_str()))
+        .collect();
+    assert_eq!(
+        text,
+        [
+            ("Title", "red-blue"),
+            (
+                "Software",
+                &*format!("frameprint {}", env!("CARGO_PKG_VERSION"))
+            ),
+            (
+                "Description",
+                "A movie barcode of red-blue.mkv (0:02): 8 stripes in a strip, each the average \
+                 colour of its frames, from every frame, not cropped."
+            ),
+        ]
+    );
     let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
     reader.next_frame(&mut pixels).unwrap();
     assert_eq!(&pixels[..3], [255, 0, 0]);

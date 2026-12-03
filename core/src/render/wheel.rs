@@ -146,6 +146,7 @@ pub fn wheel(colours: &[Srgb8], width: u32, height: u32, hole: u8) -> Result<Ima
         data,
         dpi: None,
         alpha: true,
+        metadata: None,
     })
 }
 

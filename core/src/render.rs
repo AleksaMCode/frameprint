@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::colour::Srgb8;
+use crate::metadata::{Metadata, XMP_KEYWORD};
 
 pub use wheel::{Geometry, MAX_HOLE, wheel};
 
@@ -180,6 +181,7 @@ pub struct Image {
     data: Vec<u8>,
     dpi: Option<u32>,
     alpha: bool,
+    metadata: Option<Metadata>,
 }
 
 impl Image {
@@ -219,6 +221,15 @@ impl Image {
     #[must_use]
     pub fn with_dpi(self, dpi: Option<u32>) -> Self {
         Self { dpi, ..self }
+    }
+
+    /// The same image, with `metadata` stored in the PNG as text chunks.
+    #[must_use]
+    pub fn with_metadata(self, metadata: Metadata) -> Self {
+        Self {
+            metadata: Some(metadata),
+            ..self
+        }
     }
 
     /// The colour of the pixel at (`x`, `y`), or `None` outside the image.
@@ -284,6 +295,20 @@ impl Image {
                 yppu: ppm,
                 unit: png::Unit::Meter,
             }));
+        }
+        if let Some(metadata) = &self.metadata {
+            for (keyword, text) in metadata.keywords() {
+                // tEXt, which every reader knows, holds only Latin-1; a title
+                // in another script goes in an iTXt chunk (UTF-8) instead.
+                if text.chars().all(|c| u32::from(c) <= 0xFF) {
+                    encoder.add_text_chunk(keyword.to_owned(), text.to_owned())?;
+                } else {
+                    encoder.add_itxt_chunk(keyword.to_owned(), text.to_owned())?;
+                }
+            }
+            // The same again as XMP, the form Windows shows in a file's
+            // properties; stored uncompressed, as XMP requires.
+            encoder.add_itxt_chunk(XMP_KEYWORD.to_owned(), metadata.xmp())?;
         }
         let mut png = encoder.write_header()?;
         png.write_image_data(&self.data)?;
@@ -456,6 +481,7 @@ pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<Image, Error>
         data,
         dpi: None,
         alpha: false,
+        metadata: None,
     })
 }
 

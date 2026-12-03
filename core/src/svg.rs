@@ -8,6 +8,7 @@ use std::f64::consts::TAU;
 use std::fmt::Write as _;
 
 use crate::colour::Srgb8;
+use crate::metadata::{Metadata, escape};
 use crate::render::{Error, Geometry, Layout, Size, check_size};
 
 /// Draws the stripes in `layout` as an SVG document of `size`. With a print
@@ -31,6 +32,26 @@ pub fn draw(colours: &[Srgb8], layout: Layout, size: Size) -> Result<String, Err
         Layout::Strip => strip(colours, size),
         Layout::Wheel { hole } => wheel(colours, size, hole),
     })
+}
+
+/// `svg` (from [`draw`]) with `metadata`: a comment naming the program
+/// before the drawing, for whoever opens it as text, then as the first
+/// elements inside it its title and description, where viewers, screen
+/// readers and search tools look for them, and all the fields as XMP in
+/// `<metadata>`, where tools such as ExifTool find the program too. The
+/// description stays about the picture alone, as screen readers read it.
+pub fn describe(svg: &str, metadata: &Metadata) -> String {
+    // The opening tag is the first line (see `header`).
+    let (open, rest) = svg.split_once('\n').unwrap_or((svg, ""));
+    format!(
+        "<!-- Made with {} -->\n{open}\n<title>{}</title>\n<desc>{}</desc>\n\
+         <metadata>\n{}\n</metadata>\n{rest}",
+        // A comment may not contain "--".
+        metadata.software.replace("--", "- -"),
+        escape(&metadata.title),
+        escape(&metadata.description),
+        metadata.xmp_meta()
+    )
 }
 
 /// Runs of equal neighbouring colours: (first stripe, stripe count, colour).

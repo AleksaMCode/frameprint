@@ -17,6 +17,7 @@ pub mod dominant;
 pub mod ffmpeg;
 pub mod json;
 pub mod logging;
+pub mod metadata;
 pub mod output;
 pub mod render;
 pub mod svg;

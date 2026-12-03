@@ -3,6 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::barcode::{Barcode, Options};
+use crate::metadata::Metadata;
 use crate::render::{self, Layout, Size};
 use crate::{json, svg};
 
@@ -51,8 +52,9 @@ impl Format {
 }
 
 /// Writes `barcode` to `path`, in the format its extension names: a PNG or
-/// SVG drawn in `layout` at `size`, or the stripe data as JSON (which uses
-/// `options` and the `input` file's name). The file is written safely: it
+/// SVG drawn in `layout` at `size`, with its [`Metadata`] (title, program
+/// and description), or the stripe data as JSON. Both use `options` and the
+/// `input` file's name, never its folder. The file is written safely: it
 /// is either complete or left as it was.
 ///
 /// # Errors
@@ -68,11 +70,16 @@ pub fn write(
     size: Size,
 ) -> Result<Format, Error> {
     let format = Format::of(path).ok_or_else(|| Error::UnknownFormat(path.to_path_buf()))?;
+    let metadata = || Metadata::new(barcode, options, input, layout);
     match format {
         Format::Png => render::draw(&barcode.colours, layout, size.width, size.height)?
             .with_dpi(size.dpi)
+            .with_metadata(metadata())
             .save_png(path)?,
-        Format::Svg => render::save_text(path, &svg::draw(&barcode.colours, layout, size)?)?,
+        Format::Svg => render::save_text(
+            path,
+            &svg::describe(&svg::draw(&barcode.colours, layout, size)?, &metadata()),
+        )?,
         Format::Json => render::save_text(path, &json::stripes(barcode, options, input))?,
     }
     log::info!("saved {}", path.display());
@@ -83,6 +90,7 @@ pub fn write(
 mod tests {
     use super::*;
     use crate::colour::Srgb8;
+    use crate::metadata::XMP_KEYWORD;
     use tempfile::TempDir;
 
     fn barcode() -> Barcode {
@@ -125,13 +133,30 @@ mod tests {
             let written = write(&path, &barcode(), &options, input, Layout::Strip, SIZE).unwrap();
             assert_eq!(written, format);
         }
+        let metadata = Metadata::new(&barcode(), &options, input, Layout::Strip);
         let png = std::fs::read(dir.path().join("a.png")).unwrap();
         assert_eq!(&png[..4], b"\x89PNG");
+        let latin1 = |(keyword, text): (&str, &str)| (keyword.to_owned(), text.to_owned(), false);
+        assert_eq!(png_text(&png), metadata.keywords().map(latin1));
         let svg = std::fs::read_to_string(dir.path().join("a.svg")).unwrap();
         assert_eq!(
             svg,
-            svg::draw(&barcode().colours, Layout::Strip, SIZE).unwrap()
+            svg::describe(
+                &svg::draw(&barcode().colours, Layout::Strip, SIZE).unwrap(),
+                &metadata
+            )
         );
+        assert!(svg.starts_with(&format!("<!-- Made with {} -->\n<svg ", metadata.software)));
+        assert!(svg.contains("\n<title>film</title>\n<desc>A movie barcode of film.mkv"));
+        // The program is named in the XMP too, where tools look for it.
+        assert!(svg.contains(&format!(
+            "\n<metadata>\n{}\n</metadata>\n",
+            metadata.xmp_meta()
+        )));
+        assert!(svg.contains(&format!(
+            "<xmp:CreatorTool>{}</xmp:CreatorTool>",
+            metadata.software
+        )));
         let json = std::fs::read_to_string(dir.path().join("a.json")).unwrap();
         assert_eq!(json, json::stripes(&barcode(), &options, input));
     }
@@ -158,9 +183,91 @@ mod tests {
         render::draw(&barcode().colours, layout, 8, 8)
             .unwrap()
             .with_dpi(Some(300))
+            .with_metadata(Metadata::new(
+                &barcode(),
+                &Options::new(2),
+                Path::new("f"),
+                layout,
+            ))
             .encode_png(&mut expected)
             .unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), expected);
+    }
+
+    /// A PNG's text chunks as (keyword, text, true when UTF-8 `iTXt`), in
+    /// the order Title, Software, Description.
+    fn png_text(bytes: &[u8]) -> Vec<(String, String, bool)> {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let info = reader.info();
+        let latin1 = info
+            .uncompressed_latin1_text
+            .iter()
+            .map(|chunk| (chunk.keyword.clone(), chunk.text.clone(), false));
+        let utf8 = info
+            .utf8_text
+            .iter()
+            .filter(|chunk| chunk.keyword != XMP_KEYWORD)
+            .map(|chunk| (chunk.keyword.clone(), chunk.get_text().unwrap(), true));
+        let mut all: Vec<_> = latin1.chain(utf8).collect();
+        let order = ["Title", "Software", "Description"];
+        all.sort_by_key(|(keyword, ..)| order.iter().position(|k| k == keyword));
+        all
+    }
+
+    /// A PNG's XMP packets, uncompressed as XMP requires.
+    fn png_xmp(bytes: &[u8]) -> Vec<String> {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        reader
+            .info()
+            .utf8_text
+            .iter()
+            .filter(|chunk| chunk.keyword == XMP_KEYWORD)
+            .inspect(|chunk| assert!(!chunk.compressed))
+            .map(|chunk| chunk.get_text().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn pngs_also_carry_the_metadata_as_xmp() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("a.png");
+        let options = Options::new(2);
+        let input = Path::new("film.mkv");
+        write(&path, &barcode(), &options, input, Layout::Strip, SIZE).unwrap();
+        let metadata = Metadata::new(&barcode(), &options, input, Layout::Strip);
+        assert_eq!(png_xmp(&std::fs::read(&path).unwrap()), [metadata.xmp()]);
+    }
+
+    #[test]
+    fn titles_in_any_script_are_kept_whole() {
+        let dir = TempDir::new().unwrap();
+        let input = Path::new("films/千と千尋の神隠し (2001) & <more>.mkv");
+        let options = Options::new(2);
+        let metadata = Metadata::new(&barcode(), &options, input, Layout::Strip);
+        let png = dir.path().join("barcode.png");
+        write(&png, &barcode(), &options, input, Layout::Strip, SIZE).unwrap();
+        // Latin-1 text in tEXt, which every reader knows; the rest in iTXt.
+        assert_eq!(
+            png_text(&std::fs::read(&png).unwrap()),
+            [
+                ("Title".to_owned(), metadata.title.clone(), true),
+                ("Software".to_owned(), metadata.software.clone(), false),
+                ("Description".to_owned(), metadata.description.clone(), true),
+            ]
+        );
+        assert_eq!(metadata.title, "千と千尋の神隠し (2001) & <more>");
+        // In SVG the text is escaped, so the file stays valid XML.
+        let svg = dir.path().join("barcode.svg");
+        write(&svg, &barcode(), &options, input, Layout::Strip, SIZE).unwrap();
+        let svg = std::fs::read_to_string(&svg).unwrap();
+        assert!(
+            svg.contains("<title>千と千尋の神隠し (2001) &amp; &lt;more&gt;</title>"),
+            "{svg}"
+        );
     }
 
     #[test]
