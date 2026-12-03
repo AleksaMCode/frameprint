@@ -36,6 +36,7 @@ pub fn draw(
     }
     Ok(match layout {
         Layout::Strip => strip(colours, size),
+        Layout::VerticalStrip => vertical_strip(colours, size),
         Layout::Wheel { hole } => wheel(colours, size, hole),
         Layout::Rings { inward } => rings(&ring_order(colours, inward), size),
         Layout::Squares { inward } => squares(&ring_order(colours, inward), size),
@@ -124,6 +125,25 @@ fn strip(colours: &[Srgb8], size: Size) -> String {
         let _ = writeln!(
             svg,
             "<rect x=\"{first}\" width=\"{length}\" height=\"1\" fill=\"{colour}\"/>"
+        );
+    }
+    svg.push_str("</svg>\n");
+    svg
+}
+
+/// A vertical barcode: as the strip turned on its side, one unit per stripe
+/// down and one across, stretched to the document's size, so stripe `i`
+/// covers `i / n` to `(i + 1) / n` of the height, as in the PNG.
+fn vertical_strip(colours: &[Srgb8], size: Size) -> String {
+    let mut svg = header(
+        size,
+        &format!("0 0 1 {}", colours.len()),
+        " preserveAspectRatio=\"none\" shape-rendering=\"crispEdges\"",
+    );
+    for (first, length, colour) in runs(colours) {
+        let _ = writeln!(
+            svg,
+            "<rect y=\"{first}\" width=\"1\" height=\"{length}\" fill=\"{colour}\"/>"
         );
     }
     svg.push_str("</svg>\n");
@@ -641,6 +661,23 @@ mod tests {
         )
         .unwrap();
         assert!(ring.contains("fill-rule=\"evenodd\""), "{ring}");
+    }
+
+    #[test]
+    fn a_vertical_strip_is_one_unit_per_stripe_down() {
+        let svg = draw(&[RED, RED, BLUE], 0, Layout::VerticalStrip, screen(40, 300)).unwrap();
+        assert!(
+            svg.contains("viewBox=\"0 0 1 3\" preserveAspectRatio=\"none\""),
+            "{svg}"
+        );
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+        assert_eq!(
+            rects,
+            [
+                "<rect y=\"0\" width=\"1\" height=\"2\" fill=\"#ff0000\"/>",
+                "<rect y=\"2\" width=\"1\" height=\"1\" fill=\"#0000ff\"/>",
+            ]
+        );
     }
 
     #[test]

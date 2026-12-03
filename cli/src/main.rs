@@ -33,7 +33,8 @@ struct Args {
     #[arg(short, long, value_name = "FILE", required = true)]
     output: Vec<PathBuf>,
 
-    /// How the stripes are arranged: side by side (strip), as slices of a
+    /// How the stripes are arranged: side by side (strip), one above the
+    /// other on an upright image (strip-vertical), as slices of a
     /// circle, clockwise from 12 o'clock (wheel), as rings of equal width
     /// like a tree's, from the centre outward (rings) or from the edge inward
     /// (rings-in), as nested frames in the image's shape, outward (squares)
@@ -45,7 +46,7 @@ struct Args {
     #[arg(
         long,
         default_value_t = Layout::Strip,
-        value_name = "strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform|sunburst"
+        value_name = "strip|strip-vertical|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform|sunburst"
     )]
     layout: Layout,
 
@@ -67,7 +68,7 @@ struct Args {
         long,
         value_name = "PRESET|WxH",
         conflicts_with_all = ["width", "height"],
-        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT; a wheel or rings are centred, as large as fits [default: hd, or 1080x1080 for a wheel or rings]"
+        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT; a wheel or rings are centred, as large as fits, and a vertical strip turns a landscape size upright [default: hd, 1080x1920 for a vertical strip, or 1080x1080 for a wheel or rings]"
     )]
     size: Option<Size>,
 
@@ -257,6 +258,8 @@ impl Args {
     fn image_size(&self) -> Size {
         let (width, height) = if self.layout.is_round() {
             (ROUND_SIDE, ROUND_SIDE)
+        } else if self.layout == Layout::VerticalStrip {
+            (Size::HD.height, Size::HD.width)
         } else {
             (Size::HD.width, Size::HD.height)
         };
@@ -265,10 +268,10 @@ impl Args {
             height: self.height.unwrap_or(height),
             dpi: None,
         });
-        Size {
+        self.layout.upright(Size {
             dpi: self.dpi.or(size.dpi),
             ..size
-        }
+        })
     }
 
     /// The layout, with the wheel's and sunburst's hole from --hole, the
@@ -291,7 +294,8 @@ impl Args {
         }
     }
 
-    /// Number of stripes: --stripes, or one per pixel of width; for rings
+    /// Number of stripes: --stripes, or one per pixel of width (of height
+    /// for a vertical strip); for rings
     /// and squares, one per pixel of radius (half the shorter side), as
     /// thinner rings would only blend together. (A grid's default depends
     /// on the film's length: see [`Args::grid_stripes`].)
@@ -301,6 +305,7 @@ impl Args {
             Layout::Rings { .. } | Layout::Squares { .. } => {
                 (size.width.min(size.height) / 2).max(1)
             }
+            Layout::VerticalStrip => size.height,
             _ => size.width,
         })
     }
@@ -912,6 +917,41 @@ mod tests {
         );
         let err = parse(&["film.mkv", "-o", "out.png", "--turns", "3"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn a_vertical_strip_is_upright_with_one_stripe_per_pixel_of_height() {
+        let vertical = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", "strip-vertical"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = vertical(&[]).unwrap();
+        assert_eq!(args.layout(), Layout::VerticalStrip);
+        let upright = |args: &Args| (args.image_size().width, args.image_size().height);
+        assert_eq!(upright(&args), (1080, 1920));
+        assert_eq!(args.stripe_count(), 1920);
+        // Landscape sizes are turned upright, keeping their resolution.
+        let a3 = vertical(&["--size", "a3"]).unwrap();
+        assert_eq!(upright(&a3), (3508, 4961));
+        assert_eq!(a3.image_size().dpi, Some(300));
+        assert_eq!(upright(&vertical(&["--size", "4k"]).unwrap()), (2160, 3840));
+        assert_eq!(
+            upright(&vertical(&["--width", "500"]).unwrap()),
+            (500, 1920)
+        );
+        assert_eq!(
+            upright(&vertical(&["--size", "600x600"]).unwrap()),
+            (600, 600)
+        );
+        assert_eq!(vertical(&["--stripes", "90"]).unwrap().stripe_count(), 90);
+        for extra in [["--hole", "10"], ["--turns", "3"], ["--row-length", "5m"]] {
+            assert_eq!(
+                vertical(&extra).unwrap_err().kind(),
+                ErrorKind::ArgumentConflict,
+                "{extra:?}"
+            );
+        }
     }
 
     #[test]

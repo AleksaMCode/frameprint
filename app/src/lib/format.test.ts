@@ -7,6 +7,7 @@ import {
   percent,
   saveName,
   splitAuthor,
+  uprightLabel,
 } from "./format";
 
 describe("formatDuration", () => {
@@ -112,5 +113,14 @@ describe("splitAuthor", () => {
   it("keeps a name without an address as it is", () => {
     expect(splitAuthor("  Aleksa Majkić ")).toEqual({ name: "Aleksa Majkić", email: null });
     expect(splitAuthor("Broken <address")).toEqual({ name: "Broken <address", email: null });
+  });
+});
+
+describe("uprightLabel", () => {
+  it("turns a landscape size upright and leaves the rest", () => {
+    expect(uprightLabel("HD · 1920 × 1080")).toBe("HD · 1080 × 1920");
+    expect(uprightLabel("4K · 3840 × 2160")).toBe("4K · 2160 × 3840");
+    expect(uprightLabel("Square · 1080 × 1080")).toBe("Square · 1080 × 1080");
+    expect(uprightLabel("A3 print · 300 DPI")).toBe("A3 print · 300 DPI");
   });
 });

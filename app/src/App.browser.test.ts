@@ -281,6 +281,19 @@ describe("the main window", () => {
     await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([0, 0, 255, 255]);
     expect(pixelAt(0, 0)).toEqual([255, 0, 0, 255]);
 
+    // A vertical strip turns the size upright, in the preview and the Size
+    // menu: red on top, blue below.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("strip-vertical");
+    await expect.poll(shape).toBe(0.56);
+    expect(pixelAt(0.5, 0.25)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.5, 0.75)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0, 0.75)).toEqual([0, 0, 255, 255]);
+    const size = page.getByRole("combobox", { name: "Size" }).element() as HTMLSelectElement;
+    expect(size.options[0]?.text).toBe("HD · 1080 × 1920");
+    await page.getByRole("combobox", { name: "Size" }).selectOptions("1080x1080");
+    await expect.poll(shape).toBe(1);
+    await page.getByRole("combobox", { name: "Size" }).selectOptions("hd");
+
     // A skyline takes the size's shape: red, the lighter, is full height;
     // blue, the darker, a sliver on the bottom edge. A waveform centres them.
     await page.getByRole("combobox", { name: "Shape" }).selectOptions("skyline");
@@ -715,6 +728,7 @@ describe("the main window", () => {
     const options = [...(shape.element() as HTMLSelectElement).options];
     expect(options.map((option) => [option.value, option.text])).toEqual([
       ["strip", "Strip · side by side"],
+      ["strip-vertical", "Strip · top to bottom"],
       ["wheel", "Wheel · around a circle"],
       ["rings", "Rings · from the centre out"],
       ["rings-in", "Rings · from the edge in"],

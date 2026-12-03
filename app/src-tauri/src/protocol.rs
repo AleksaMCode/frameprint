@@ -204,6 +204,8 @@ impl From<Progress> for ProgressEvent {
 pub enum LayoutChoice {
     /// Side by side.
     Strip,
+    /// One above the other, on an upright image.
+    StripVertical,
     /// Slices of a circle.
     Wheel,
     /// Rings from the centre outward.
@@ -258,7 +260,8 @@ pub struct SaveResult {
 }
 
 impl SaveRequest {
-    /// The layout and size to draw.
+    /// The layout and size to draw (a vertical strip turns a landscape size
+    /// upright).
     ///
     /// # Errors
     ///
@@ -286,6 +289,7 @@ impl SaveRequest {
         }
         let layout = match self.layout {
             LayoutChoice::Strip => Layout::Strip,
+            LayoutChoice::StripVertical => Layout::VerticalStrip,
             LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
             LayoutChoice::Rings => Layout::Rings { inward: false },
             LayoutChoice::RingsIn => Layout::Rings { inward: true },
@@ -299,7 +303,7 @@ impl SaveRequest {
             LayoutChoice::Waveform => Layout::Skyline { mirrored: true },
             LayoutChoice::Sunburst => Layout::Sunburst { hole: self.hole },
         };
-        Ok((layout, self.size.parse()?))
+        Ok((layout, layout.upright(self.size.parse()?)))
     }
 }
 
@@ -472,6 +476,22 @@ mod tests {
             serde_json::to_value(progress).unwrap(),
             json!({"framesDone": 3, "framesExpected": 10})
         );
+    }
+
+    #[test]
+    fn a_vertical_strip_is_saved_upright() {
+        let save =
+            |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
+        let vertical = save(
+            json!({"path": "a.png", "layout": "strip-vertical", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+        );
+        let (layout, size) = vertical.style().unwrap();
+        assert_eq!(layout, Layout::VerticalStrip);
+        assert_eq!((size.width, size.height), (1080, 1920));
+        let square = save(
+            json!({"path": "a.png", "layout": "strip-vertical", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "3000x3000"}),
+        );
+        assert_eq!(square.style().unwrap().1.width, 3000);
     }
 
     #[test]

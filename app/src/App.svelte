@@ -5,7 +5,14 @@
   import About from "./About.svelte";
   import * as api from "./lib/api";
   import { draw, type Layout } from "./lib/draw";
-  import { fileName, formatDuration, isTimeOrEmpty, percent, saveName } from "./lib/format";
+  import {
+    fileName,
+    formatDuration,
+    isTimeOrEmpty,
+    percent,
+    saveName,
+    uprightLabel,
+  } from "./lib/format";
   import { Pipeline, type Status } from "./lib/pipeline";
 
   const VIDEO_EXTENSIONS = [
@@ -28,6 +35,7 @@
 
   const LAYOUTS: { value: Layout; label: string }[] = [
     { value: "strip", label: "Strip · side by side" },
+    { value: "strip-vertical", label: "Strip · top to bottom" },
     { value: "wheel", label: "Wheel · around a circle" },
     { value: "rings", label: "Rings · from the centre out" },
     { value: "rings-in", label: "Rings · from the edge in" },
@@ -107,13 +115,19 @@
   // take the size's shape.
   const FILLING: readonly Layout[] = [
     "strip",
+    "strip-vertical",
     "squares",
     "squares-in",
     "grid",
     "skyline",
     "waveform",
   ];
-  const ratio = $derived(FILLING.includes(layout) ? (RATIOS[size] ?? 16 / 9) : 1);
+  // A vertical strip turns a landscape size upright, as it is saved.
+  const upright = $derived(layout === "strip-vertical");
+  const sizeRatio = $derived(RATIOS[size] ?? 16 / 9);
+  const ratio = $derived(
+    FILLING.includes(layout) ? (upright ? Math.min(sizeRatio, 1 / sizeRatio) : sizeRatio) : 1,
+  );
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
   const startValid = $derived(isTimeOrEmpty(start));
   const endValid = $derived(isTimeOrEmpty(end));
@@ -404,7 +418,9 @@
         Size
         <select bind:value={size}>
           {#each SIZES as option (option.value)}
-            <option value={option.value}>{option.label}</option>
+            <option value={option.value}>
+              {upright ? uprightLabel(option.label) : option.label}
+            </option>
           {/each}
         </select>
       </label>

@@ -26,6 +26,7 @@ export interface Piece {
 
 export type Layout =
   | "strip"
+  | "strip-vertical"
   | "wheel"
   | "rings"
   | "rings-in"
@@ -285,6 +286,30 @@ export function drawSunburst(
   }
 }
 
+/**
+ * Draws `colours` as a vertical strip filling the canvas, one above the
+ * other from the top, crisp at every row: row `y` shows the stripe a strip's
+ * column would (see `stripeForColumn`).
+ */
+export function drawVerticalStrip(
+  context: CanvasRenderingContext2D,
+  colours: readonly string[],
+): void {
+  const { width, height } = context.canvas;
+  if (colours.length === 0 || width === 0 || height === 0) {
+    return;
+  }
+  const image = context.createImageData(width, height);
+  const parsed = colours.map(parseHex);
+  for (let y = 0; y < height; y += 1) {
+    const [r, g, b] = parsed[stripeForColumn(y, height, colours.length)] ?? [0, 0, 0];
+    for (let x = 0; x < width; x += 1) {
+      image.data.set([r, g, b, 255], (y * width + x) * 4);
+    }
+  }
+  context.putImageData(image, 0, 0);
+}
+
 /** Draws `colours` as a strip filling the canvas, crisp at every column. */
 export function drawStrip(context: CanvasRenderingContext2D, colours: readonly string[]): void {
   const { width, height } = context.canvas;
@@ -490,6 +515,9 @@ export function draw(
       break;
     case "strip":
       drawStrip(context, colours);
+      break;
+    case "strip-vertical":
+      drawVerticalStrip(context, colours);
       break;
   }
 }

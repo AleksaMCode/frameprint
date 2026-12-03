@@ -68,6 +68,17 @@ export function isTimeOrEmpty(text: string): boolean {
   return text.trim() === "" || parseTime(text) !== null;
 }
 
+/**
+ * A size's menu label turned upright, as a vertical strip draws it: the
+ * larger number of `W × H` second (`HD · 1920 × 1080` becomes
+ * `HD · 1080 × 1920`). Labels without both numbers stay as they are.
+ */
+export function uprightLabel(label: string): string {
+  return label.replace(/(\d+) × (\d+)/, (whole, width: string, height: string) =>
+    Number(width) > Number(height) ? `${height} × ${width}` : whole,
+  );
+}
+
 /** Progress as a whole percentage, 0 to 100. */
 export function percent(done: number, expected: number): number {
   if (expected <= 0) {

@@ -130,6 +130,7 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
     // Writing to a String cannot fail.
     let _ = match layout {
         Layout::Strip => write!(text, " in a strip"),
+        Layout::VerticalStrip => write!(text, " in a vertical strip, top to bottom"),
         Layout::Wheel { hole: 0 } => write!(text, " in a wheel"),
         Layout::Wheel { hole } => write!(text, " in a wheel with a {hole}% hole"),
         Layout::Rings { inward: false } => write!(text, " in rings from the centre outward"),
@@ -290,6 +291,10 @@ mod tests {
                 .contains("1 stripe in squares from the edge inward, each")
         );
         assert!(describe(Layout::Spiral { turns: 5 }).contains(" in a spiral of 5 turns, each"));
+        assert!(
+            describe(Layout::VerticalStrip)
+                .contains("1 stripe in a vertical strip, top to bottom, each")
+        );
         // The colour is #010203, lightness about 0.08.
         assert!(
             describe(Layout::Skyline { mirrored: false }).contains(

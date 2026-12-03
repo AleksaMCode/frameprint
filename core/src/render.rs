@@ -76,6 +76,9 @@ pub enum Layout {
     /// Side by side, left to right: the classic barcode.
     #[default]
     Strip,
+    /// The strip turned on its side: one above the other, top to bottom, on
+    /// an upright image (see [`Layout::upright`]).
+    VerticalStrip,
     /// Slices of a circle, clockwise from 12 o'clock.
     Wheel {
         /// Size of the hole in the middle, as a percentage of the diameter
@@ -131,15 +134,35 @@ impl Layout {
     pub const fn is_round(self) -> bool {
         !matches!(
             self,
-            Self::Strip | Self::Squares { .. } | Self::Grid { .. } | Self::Skyline { .. }
+            Self::Strip
+                | Self::VerticalStrip
+                | Self::Squares { .. }
+                | Self::Grid { .. }
+                | Self::Skyline { .. }
         )
+    }
+
+    /// `size` as this layout draws it: a vertical strip turns a landscape
+    /// size upright (1920 × 1080 becomes 1080 × 1920, keeping its print
+    /// resolution); other layouts and sizes are unchanged.
+    #[must_use]
+    pub const fn upright(self, size: Size) -> Size {
+        if matches!(self, Self::VerticalStrip) && size.width > size.height {
+            Size {
+                width: size.height,
+                height: size.width,
+                dpi: size.dpi,
+            }
+        } else {
+            size
+        }
     }
 }
 
 impl FromStr for Layout {
     type Err = String;
 
-    /// Parses `strip`, `wheel` (without a hole), `rings` (from the centre
+    /// Parses `strip`, `strip-vertical`, `wheel` (without a hole), `rings` (from the centre
     /// outward), `rings-in` (from the rim inward), `squares` and
     /// `squares-in` (the same, square), `spiral` (of
     /// [`DEFAULT_TURNS`] turns), `grid` (in rows of
@@ -148,6 +171,7 @@ impl FromStr for Layout {
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
+            "strip-vertical" => Ok(Self::VerticalStrip),
             "wheel" => Ok(Self::Wheel { hole: 0 }),
             "rings" => Ok(Self::Rings { inward: false }),
             "rings-in" => Ok(Self::Rings { inward: true }),
@@ -165,7 +189,7 @@ impl FromStr for Layout {
                 hole: DEFAULT_SUNBURST_HOLE,
             }),
             _ => Err(format!(
-                "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got {text:?}"
+                "expected strip, strip-vertical, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got {text:?}"
             )),
         }
     }
@@ -175,6 +199,7 @@ impl fmt::Display for Layout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Strip => f.write_str("strip"),
+            Self::VerticalStrip => f.write_str("strip-vertical"),
             Self::Wheel { .. } => f.write_str("wheel"),
             Self::Rings { inward: false } => f.write_str("rings"),
             Self::Rings { inward: true } => f.write_str("rings-in"),
@@ -551,6 +576,7 @@ pub fn draw(
 ) -> Result<Image, Error> {
     match layout {
         Layout::Strip => strip(colours, width, height),
+        Layout::VerticalStrip => vertical_strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
         Layout::Rings { inward } => rings(colours, width, height, inward),
         Layout::Squares { inward } => squares(colours, width, height, inward),
@@ -596,6 +622,38 @@ pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<Image, Error>
     })
 }
 
+/// Draws a vertical barcode: the stripes one above the other, stretched to
+/// `height` (row `y` shows stripe `floor(y × stripes / height)`), each the
+/// full `width`.
+///
+/// # Errors
+///
+/// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
+/// outside the limits.
+pub fn vertical_strip(colours: &[Srgb8], width: u32, height: u32) -> Result<Image, Error> {
+    if colours.is_empty() {
+        return Err(Error::NoColours);
+    }
+    let bytes = checked_bytes(width, height, 3)?;
+    let stripes = u64::try_from(colours.len()).unwrap_or(u64::MAX);
+    let mut data = Vec::with_capacity(bytes);
+    for y in 0..u64::from(height) {
+        let stripe = usize::try_from(y * stripes / u64::from(height)).unwrap_or(usize::MAX);
+        let colour = colours.get(stripe).copied().unwrap_or_default();
+        for _ in 0..width {
+            data.extend_from_slice(&[colour.r, colour.g, colour.b]);
+        }
+    }
+    Ok(Image {
+        width,
+        height,
+        data,
+        dpi: None,
+        alpha: false,
+        metadata: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -630,6 +688,50 @@ mod tests {
         assert_eq!(columns(&image, 0), [RED, GREEN, BLUE]);
         assert_eq!(columns(&image, 1), [RED, GREEN, BLUE]);
         assert_eq!(image.as_bytes().len(), 3 * 2 * 3);
+    }
+
+    #[test]
+    fn a_vertical_strip_runs_top_to_bottom_stretched_to_the_height() {
+        let image = vertical_strip(&[RED, GREEN, BLUE], 2, 7).unwrap();
+        assert!(!image.has_alpha());
+        // Rows y pick stripe floor(y × 3 / 7): 0 0 0 1 1 2 2.
+        let rows: Vec<Srgb8> = (0..7).map(|y| image.pixel(0, y).unwrap()).collect();
+        assert_eq!(rows, [RED, RED, RED, GREEN, GREEN, BLUE, BLUE]);
+        assert_eq!(columns(&image, 4), [GREEN, GREEN]);
+        // The strip turned on its side.
+        let strip_image = strip(&[RED, GREEN, BLUE], 7, 2).unwrap();
+        for (x, y) in [(0, 0), (3, 1), (6, 0)] {
+            assert_eq!(strip_image.pixel(x, y), image.pixel(y, x));
+        }
+        assert!(matches!(vertical_strip(&[], 2, 2), Err(Error::NoColours)));
+        assert!(matches!(
+            vertical_strip(&[RED], 0, 2),
+            Err(Error::InvalidSize { .. })
+        ));
+    }
+
+    #[test]
+    fn a_vertical_strip_turns_landscape_sizes_upright() {
+        assert_eq!(
+            Layout::VerticalStrip.upright(Size::HD),
+            Size {
+                width: 1080,
+                height: 1920,
+                dpi: None
+            }
+        );
+        let a3 = Layout::VerticalStrip.upright(Size::A3);
+        assert_eq!((a3.width, a3.height, a3.dpi), (3508, 4961, Some(300)));
+        let square = "1080x1080".parse().unwrap();
+        assert_eq!(Layout::VerticalStrip.upright(square), square);
+        let tall = "600x900".parse().unwrap();
+        assert_eq!(Layout::VerticalStrip.upright(tall), tall);
+        assert_eq!(Layout::Strip.upright(Size::HD), Size::HD);
+        assert_eq!(
+            "Strip-Vertical".parse::<Layout>(),
+            Ok(Layout::VerticalStrip)
+        );
+        assert!(!Layout::VerticalStrip.is_round());
     }
 
     #[test]
@@ -694,7 +796,7 @@ mod tests {
         let err = "hexagon".parse::<Layout>().unwrap_err();
         assert_eq!(
             err,
-            "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got \"hexagon\""
+            "expected strip, strip-vertical, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got \"hexagon\""
         );
         assert_eq!(Layout::Spiral { turns: 9 }.to_string(), "spiral");
         assert!(Layout::Spiral { turns: 9 }.is_round());
@@ -705,6 +807,7 @@ mod tests {
         // Every layout reads back from its name, a wheel without its hole.
         for layout in [
             Layout::Strip,
+            Layout::VerticalStrip,
             Layout::Wheel { hole: 0 },
             Layout::Rings { inward: false },
             Layout::Rings { inward: true },
@@ -741,6 +844,10 @@ mod tests {
         assert_eq!(
             draw(&colours, 0, Layout::Strip, 4, 2).unwrap(),
             strip(&colours, 4, 2).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 0, Layout::VerticalStrip, 2, 4).unwrap(),
+            vertical_strip(&colours, 2, 4).unwrap()
         );
         let wheel_image = draw(&colours, 0, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
         assert_eq!(wheel_image, wheel(&colours, 9, 9, 20).unwrap());

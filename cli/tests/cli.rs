@@ -167,7 +167,7 @@ fn help_flag_prints_usage() {
     assert!(text.contains("--output <FILE>"), "{text}");
     assert!(
         text.contains(
-            "--layout <strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform|sunburst>"
+            "--layout <strip|strip-vertical|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform|sunburst>"
         ),
         "{text}"
     );
@@ -1408,6 +1408,51 @@ fn skyline_png_and_svg_match_golden_files() {
     assert_golden("four-colours-skyline-40x100.svg", &files[1]);
     assert!(
         stdout(&output).contains("(skyline, 40x100, 4 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn vertical_strip_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // A landscape size is turned upright: 6 wide, 20 tall, red, lime, blue
+    // and white from the top, five rows each.
+    let clip = four_colours(&tools);
+    let (output, files) = tools.outputs(
+        &clip,
+        &["vertical.png", "vertical.svg"],
+        &[
+            "--layout",
+            "strip-vertical",
+            "--size",
+            "20x6",
+            "--stripes",
+            "4",
+            "--crop",
+            "off",
+        ],
+    );
+    let (width, height, pixels) = decode(&files[0]);
+    assert_eq!((width, height), (6, 20));
+    let rows: Vec<Srgb8> = (0..20).map(|y| pixels[y * 6 + 3]).collect();
+    let [red, lime, blue, white] = [(255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 255)]
+        .map(|(r, g, b)| Srgb8::new(r, g, b));
+    assert_eq!(rows, [[red; 5], [lime; 5], [blue; 5], [white; 5]].concat());
+    assert_golden("four-colours-strip-vertical-6x20.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    assert!(
+        svg.contains("width=\"6\" height=\"20\" viewBox=\"0 0 1 4\""),
+        "{svg}"
+    );
+    assert!(
+        svg.contains("4 stripes in a vertical strip, top to bottom"),
+        "{svg}"
+    );
+    assert_golden("four-colours-strip-vertical-6x20.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(strip-vertical, 6x20, 4 stripes, no crop)"),
         "{}",
         stdout(&output)
     );
