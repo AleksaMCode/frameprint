@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { cdp, page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import About from "./About.svelte";
+import { SHOW_LOADING_AFTER_MS } from "./lib/about";
 import { ABOUT, FakeBackend } from "./test/backend";
 
 let backend: FakeBackend;
@@ -46,6 +47,53 @@ describe("the About panel", () => {
     await render(About, { open: false });
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     expect(backend.sent("about")).toHaveLength(0);
+  });
+
+  /** Holds the next About answer until the returned function is called. */
+  function holdAbout(): () => void {
+    let answer = (): void => undefined;
+    backend.aboutGates.push(
+      new Promise((resolve) => {
+        answer = resolve;
+      }),
+    );
+    return answer;
+  }
+
+  it("opens once its details are in, at its full size", async () => {
+    const answer = holdAbout();
+    await render(About, { open: true });
+    await new Promise((resolve) => setTimeout(resolve, SHOW_LOADING_AFTER_MS / 3));
+    expect(panel().open).toBe(false);
+    expect(backend.sent("about")).toHaveLength(1);
+
+    answer();
+    await expect.poll(() => panel().open).toBe(true);
+    // Shown with the details at once, never with "Loading…".
+    expect(panel().textContent).toContain("windows x86_64");
+    expect(panel().textContent).not.toContain("Loading…");
+  });
+
+  it("opens with Loading… when the details are slow", async () => {
+    const answer = holdAbout();
+    const started = performance.now();
+    await render(About, { open: true });
+    await expect.poll(() => panel().open).toBe(true);
+    expect(performance.now() - started).toBeGreaterThanOrEqual(SHOW_LOADING_AFTER_MS - 20);
+    await expect.element(page.getByText("Loading…")).toBeVisible();
+
+    answer();
+    await expect.element(page.getByText("windows x86_64")).toBeVisible();
+    await expect.element(page.getByText("Loading…")).not.toBeInTheDocument();
+  });
+
+  it("stays closed when closed before it was shown", async () => {
+    const answer = holdAbout();
+    const about = await render(About, { open: true });
+    await about.rerender({ open: false });
+    answer();
+    await new Promise((resolve) => setTimeout(resolve, SHOW_LOADING_AFTER_MS + 100));
+    expect(panel().open).toBe(false);
   });
 
   it("fades and grows in when opened, and fades out when closed", async () => {

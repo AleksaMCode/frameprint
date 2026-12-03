@@ -282,6 +282,30 @@ impl BuildInfo {
     }
 }
 
+/// Windows' `CREATE_NO_WINDOW` process creation flag.
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+/// A command that runs the FFmpeg tool at `path`. Every FFmpeg run goes
+/// through here.
+///
+/// On Windows the tool is started without a console window. `ffmpeg` and
+/// `ffprobe` are console programs, so when the program starting them has no
+/// console of its own (the desktop app's release build), Windows would
+/// otherwise open one for each run, flashing a window on screen. frameprint
+/// always reads their output through pipes, so the window would show nothing
+/// anyway, and the command-line tool loses nothing either.
+pub fn command(path: &Path) -> Command {
+    #[cfg_attr(not(windows), expect(unused_mut, reason = "only Windows sets flags"))]
+    let mut command = Command::new(path);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+}
+
 /// Runs `<path> -version` and parses the result.
 ///
 /// # Errors
@@ -290,7 +314,7 @@ impl BuildInfo {
 /// exits with an error, [`Error::UnrecognisedVersion`] if the output is not
 /// that tool's version information.
 pub fn build_info(tool: Tool, path: &Path) -> Result<BuildInfo, Error> {
-    let output = Command::new(path)
+    let output = command(path)
         .arg("-version")
         .output()
         .map_err(|source| Error::Run {
@@ -316,6 +340,53 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    /// Every FFmpeg run must go through [`command`], or the desktop app
+    /// flashes a console window on Windows for it. Only this module may
+    /// build a `Command` for one itself.
+    #[test]
+    fn ffmpeg_is_only_started_through_command() {
+        fn sources(dir: &Path, found: &mut Vec<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    sources(&path, found);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    found.push(path);
+                }
+            }
+        }
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut files = Vec::new();
+        sources(&src, &mut files);
+        assert!(files.len() > 10, "{files:?}");
+        for file in files {
+            let text = fs::read_to_string(&file).unwrap();
+            // Split so this test does not count itself.
+            let uses = text.matches(concat!("Command", "::new(")).count();
+            let allowed = usize::from(file.ends_with("ffmpeg.rs"));
+            assert_eq!(
+                uses,
+                allowed,
+                "{} builds a Command itself; use ffmpeg::command",
+                file.display()
+            );
+        }
+    }
+
+    #[test]
+    fn commands_run_the_given_program() {
+        let path = Path::new("tools").join("ffmpeg");
+        assert_eq!(command(&path).get_program(), path.as_os_str());
+        assert_eq!(command(&path).get_args().count(), 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_no_window_flag_is_windows_own() {
+        // CREATE_NO_WINDOW in WinBase.h.
+        assert_eq!(CREATE_NO_WINDOW, 0x0800_0000);
+    }
 
     const LINUX: &str = "x86_64-unknown-linux-gnu";
     const WINDOWS: &str = "x86_64-pc-windows-msvc";

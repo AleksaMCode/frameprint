@@ -2,12 +2,11 @@
 
 use std::fmt;
 use std::path::Path;
-use std::process::Command;
 
 use serde::Deserialize;
 
 use super::{Error, command_line, input_arg, tail};
-use crate::ffmpeg::Tool;
+use crate::ffmpeg::{self, Tool};
 
 /// A positive rational number, e.g. the frame rate `30000/1001`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -141,7 +140,7 @@ fn delay(stream_start: Option<&str>, file_start: Option<&str>) -> f64 {
 pub fn probe(ffprobe: &Path, input: &Path) -> Result<VideoInfo, Error> {
     let args = probe_args(input)?;
     log::debug!("running {}", command_line(ffprobe, &args));
-    let output = Command::new(ffprobe)
+    let output = ffmpeg::command(ffprobe)
         .args(args)
         .output()
         .map_err(|source| Error::Run {

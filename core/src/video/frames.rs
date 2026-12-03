@@ -3,12 +3,12 @@
 use std::ffi::OsString;
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStdout, Stdio};
 use std::thread::JoinHandle;
 
 use super::{Error, Rational, command_line, input_arg, tail};
 use crate::colour::Srgb8;
-use crate::ffmpeg::Tool;
+use crate::ffmpeg::{self, Tool};
 
 /// Largest accepted output frame side, in pixels.
 const MAX_SIDE: u32 = 4096;
@@ -407,7 +407,7 @@ pub fn read_frames(ffmpeg: &Path, request: &FrameRequest) -> Result<FfmpegFrames
         path: ffmpeg.to_path_buf(),
         source,
     };
-    let mut child = Command::new(ffmpeg)
+    let mut child = ffmpeg::command(ffmpeg)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

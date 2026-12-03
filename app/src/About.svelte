@@ -1,5 +1,6 @@
 <script lang="ts">
   import icon from "../src-tauri/icons/128x128.png";
+  import { SHOW_LOADING_AFTER_MS } from "./lib/about";
   import * as api from "./lib/api";
   import { splitAuthor } from "./lib/format";
 
@@ -19,12 +20,35 @@
       return;
     }
     if (open && !dialog.open) {
-      dialog.showModal();
-      void load();
-    } else if (!open && dialog.open) {
-      dialog.close();
+      open_(dialog);
+    } else if (!open) {
+      // Also stops an opening still waiting to be shown.
+      latestLoad += 1;
+      if (dialog.open) {
+        dialog.close();
+      }
     }
   });
+
+  /**
+   * Loads the details, and shows the panel when they arrive or after
+   * SHOW_LOADING_AFTER_MS, whichever is first, unless it was closed
+   * meanwhile.
+   */
+  function open_(panel: HTMLDialogElement): void {
+    const loading = load();
+    const mine = latestLoad;
+    const show = (): void => {
+      if (mine === latestLoad && !panel.open) {
+        panel.showModal();
+      }
+    };
+    const timer = setTimeout(show, SHOW_LOADING_AFTER_MS);
+    void loading.then(() => {
+      clearTimeout(timer);
+      show();
+    });
+  }
 
   /**
    * Fresh details on every opening: FFmpeg may have changed. The last
