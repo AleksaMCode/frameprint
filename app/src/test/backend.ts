@@ -53,6 +53,7 @@ export class PendingRender {
       colours,
       crop: null,
       durationMs: 2000,
+      trim: null,
       mode: this.request.mode,
       ...extra,
     });

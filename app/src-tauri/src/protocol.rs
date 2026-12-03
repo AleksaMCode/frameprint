@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use frameprint_core::barcode::{self, Barcode, CropMode, Method, Mode, Options};
 use frameprint_core::dominant;
 use frameprint_core::render::{Layout, MAX_HOLE, MAX_ROW_SECONDS, MAX_TURNS, Size};
+use frameprint_core::trim::{TimePoint, Trim};
 use frameprint_core::video::Progress;
 use serde::{Deserialize, Serialize};
 
@@ -75,6 +76,23 @@ pub struct RenderRequest {
     pub vibrance: f64,
     /// What to do about black bars.
     pub crop: CropChoice,
+    /// Where to start, as typed (see [`TimePoint`]); empty for the beginning.
+    #[serde(default)]
+    pub start: String,
+    /// Where to stop, as typed; empty for the end.
+    #[serde(default)]
+    pub end: String,
+}
+
+/// `text` as a time, `None` if it is empty.
+fn time(name: &str, text: &str) -> Result<Option<TimePoint>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    text.parse()
+        .map(Some)
+        .map_err(|err| format!("the {name}: {err}"))
 }
 
 impl RenderRequest {
@@ -83,7 +101,8 @@ impl RenderRequest {
     /// # Errors
     ///
     /// A message for a stripe count outside 1 to
-    /// [`barcode::MAX_STRIPES`], or invalid dominant-colour settings.
+    /// [`barcode::MAX_STRIPES`], invalid dominant-colour settings, or a
+    /// start or end that is not a time.
     pub fn options(&self) -> Result<Options, String> {
         if !(1..=barcode::MAX_STRIPES).contains(&self.stripes) {
             return Err(format!(
@@ -112,6 +131,10 @@ impl RenderRequest {
             method,
             dominant,
             mode: self.mode.into(),
+            trim: Trim {
+                start: time("start", &self.start)?,
+                end: time("end", &self.end)?,
+            },
         })
     }
 }
@@ -124,8 +147,11 @@ pub struct RenderResult {
     pub colours: Vec<String>,
     /// The crop applied, as `W:H:X:Y`, if any.
     pub crop: Option<String>,
-    /// Length of the video in milliseconds.
+    /// Length of the part of the video used, in milliseconds.
     pub duration_ms: u64,
+    /// Where that part starts and ends in the video, in milliseconds, when
+    /// it was trimmed.
+    pub trim: Option<[u64; 2]>,
     /// How much of the video was decoded.
     pub mode: RenderMode,
 }
@@ -137,6 +163,7 @@ impl RenderResult {
             colours: barcode.colours.iter().map(ToString::to_string).collect(),
             crop: barcode.crop.map(|crop| crop.to_string()),
             duration_ms: barcode.duration_ms,
+            trim: barcode.trim.map(|(start, end)| [start, end]),
             mode,
         }
     }
@@ -324,6 +351,37 @@ mod tests {
     }
 
     #[test]
+    fn start_and_end_become_a_trim() {
+        // Not given, or empty: the whole video.
+        assert!(request(average()).options().unwrap().trim.is_whole());
+        let mut value = average();
+        value["start"] = json!("");
+        value["end"] = json!("  ");
+        assert!(request(value.clone()).options().unwrap().trim.is_whole());
+        value["start"] = json!(" 1:30 ");
+        value["end"] = json!("-5s");
+        assert_eq!(
+            request(value.clone()).options().unwrap().trim,
+            Trim {
+                start: Some(TimePoint::FromStart(90_000)),
+                end: Some(TimePoint::FromEnd(5000)),
+            }
+        );
+        value["end"] = json!("later");
+        assert_eq!(
+            request(value.clone()).options().unwrap_err(),
+            "the end: expected a time such as 1:23:45, 90s or -5s, got \"later\""
+        );
+        value["start"] = json!("1:2:3:4");
+        assert!(
+            request(value)
+                .options()
+                .unwrap_err()
+                .starts_with("the start: "),
+        );
+    }
+
+    #[test]
     fn bad_render_requests_are_explained() {
         for stripes in [0, barcode::MAX_STRIPES + 1] {
             let mut value = average();
@@ -357,6 +415,7 @@ mod tests {
                 y: 140,
             }),
             duration_ms: 2000,
+            trim: None,
         };
         let result = RenderResult::new(&barcode, RenderMode::Full);
         assert_eq!(
@@ -365,8 +424,17 @@ mod tests {
                 "colours": ["#ff0000", "#0000ff"],
                 "crop": "1920:800:0:140",
                 "durationMs": 2000,
+                "trim": null,
                 "mode": "full"
             })
+        );
+        let trimmed = Barcode {
+            trim: Some((12_000, 14_000)),
+            ..barcode
+        };
+        assert_eq!(
+            serde_json::to_value(RenderResult::new(&trimmed, RenderMode::Quick)).unwrap()["trim"],
+            json!([12_000, 14_000])
         );
         assert_eq!(
             serde_json::to_value(RenderError::Cancelled).unwrap(),

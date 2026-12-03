@@ -122,6 +122,8 @@ fn request(input: &Path, mode: RenderMode, stripes: u32) -> RenderRequest {
         k: 5,
         vibrance: 1.0,
         crop: CropChoice::Auto,
+        start: String::new(),
+        end: String::new(),
     }
 }
 

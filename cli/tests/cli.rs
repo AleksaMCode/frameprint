@@ -171,6 +171,8 @@ fn help_flag_prints_usage() {
     );
     assert!(text.contains("--turns <1-50>"), "{text}");
     assert!(text.contains("--row-length <LENGTH>"), "{text}");
+    assert!(text.contains("--start <TIME>"), "{text}");
+    assert!(text.contains("--end <TIME>"), "{text}");
 }
 
 #[test]
@@ -582,6 +584,112 @@ fn manual_crop_is_used_as_given() {
         "{}",
         stdout(&output)
     );
+}
+
+/// A lossless clip of four seconds: red, green (lime), blue, then white.
+fn four_colours(tools: &Tools) -> PathBuf {
+    let mut args = Vec::new();
+    for colour in ["red", "lime", "blue", "white"] {
+        args.extend([
+            "-f".to_owned(),
+            "lavfi".to_owned(),
+            "-i".to_owned(),
+            format!("color={colour}:s=160x90:r=24:d=1,format=gbrp"),
+        ]);
+    }
+    args.extend(
+        [
+            "-filter_complex",
+            "[0][1][2][3]concat=n=4:v=1",
+            "-c:v",
+            "ffv1",
+            "-pix_fmt",
+            "gbrp",
+        ]
+        .map(str::to_owned),
+    );
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    tools.make_clip("four.mkv", &args)
+}
+
+#[test]
+fn start_and_end_trim_the_video_exactly() {
+    let Some(tools) = tools() else { return };
+    let clip = four_colours(&tools);
+    for quick in [false, true] {
+        // Skip the first second and the last: green then blue.
+        let mut extra = vec![
+            "--start",
+            "1s",
+            "--end",
+            "-1s",
+            "--stripes",
+            "2",
+            "--crop",
+            "off",
+        ];
+        if quick {
+            extra.push("--quick");
+        }
+        let (output, files) = tools.outputs(&clip, &["trim.json"], &extra);
+        let json: serde_json::Value = serde_json::from_slice(&files[0]).unwrap();
+        assert_eq!(json["duration"], 2.0_f64, "quick {quick}");
+        assert_eq!(json["trim"]["start"], 1.0_f64);
+        assert_eq!(json["trim"]["end"], 3.0_f64);
+        let stripes = json["stripes"].as_array().unwrap();
+        let colours: Vec<&str> = stripes
+            .iter()
+            .map(|s| s["colour"].as_str().unwrap())
+            .collect();
+        assert_eq!(colours, ["#00ff00", "#0000ff"], "quick {quick}");
+        assert_eq!(stripes[0]["start"], 1.0_f64);
+        assert_eq!(stripes[1]["end"], 3.0_f64);
+        assert!(
+            stdout(&output).contains("2 stripes, 0:01 to 0:03, no crop"),
+            "{}",
+            stdout(&output)
+        );
+    }
+    // From a clock time to past the end: the last two seconds.
+    let (_, files) = tools.outputs(
+        &clip,
+        &["end.json"],
+        &[
+            "--start",
+            "0:02",
+            "--end",
+            "1:00",
+            "--stripes",
+            "4",
+            "--crop",
+            "off",
+        ],
+    );
+    let json: serde_json::Value = serde_json::from_slice(&files[0]).unwrap();
+    let colours: Vec<&str> = json["stripes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["colour"].as_str().unwrap())
+        .collect();
+    assert_eq!(colours, ["#0000ff", "#0000ff", "#ffffff", "#ffffff"]);
+    assert_eq!(json["trim"]["end"], 4.0_f64);
+}
+
+#[test]
+fn a_trim_that_leaves_nothing_is_an_error() {
+    let Some(tools) = tools() else { return };
+    let clip = four_colours(&tools);
+    let output = tools.run_on(&clip, 4, 1, &["--start", "3s", "--end", "0:02"]);
+    assert_eq!(output.status.code(), Some(1_i32));
+    let err = stderr(&output);
+    assert!(
+        err.contains(
+            "nothing is left of the 0:04 video from 0:03 to 0:02: the start must come before the end"
+        ),
+        "{err}"
+    );
+    assert!(!tools.dir.path().join("barcode.png").exists());
 }
 
 #[test]

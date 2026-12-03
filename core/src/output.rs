@@ -107,6 +107,7 @@ mod tests {
             colours: vec![Srgb8::new(255, 0, 0), Srgb8::new(0, 0, 255)],
             crop: None,
             duration_ms: 1000,
+            trim: None,
         }
     }
 

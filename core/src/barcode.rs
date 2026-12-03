@@ -19,6 +19,7 @@ use rayon::prelude::*;
 
 use crate::colour::{LinearMean, LinearRgb, Oklab, Srgb8};
 use crate::dominant::{self, Cluster, Sampler};
+use crate::trim::Trim;
 use crate::video::{
     self, ChunkPlan, Crop, Frame, FrameRequest, Progress, detect_crop, probe, read_frames,
 };
@@ -51,6 +52,18 @@ pub enum Error {
     /// The caller stopped the work (see [`compute_cancellable`]).
     #[error("cancelled")]
     Cancelled,
+    /// Trimming leaves nothing of the video: the start is at or after the
+    /// end.
+    #[error(
+        "nothing is left of the {} video from {trim}: the start must come before the end",
+        crate::trim::clock_text(*duration_ms)
+    )]
+    EmptyTrim {
+        /// The trim asked for.
+        trim: Trim,
+        /// The video's length in milliseconds.
+        duration_ms: u64,
+    },
     /// A manual crop does not fit inside the video frame.
     #[error("crop {crop} does not fit inside the {width}×{height} video")]
     CropOutsideFrame {
@@ -167,6 +180,8 @@ pub struct Options {
     pub dominant: dominant::Settings,
     /// How much of the video is decoded.
     pub mode: Mode,
+    /// Which part of the video is used.
+    pub trim: Trim,
 }
 
 impl Options {
@@ -178,8 +193,18 @@ impl Options {
             method: Method::default(),
             dominant: dominant::Settings::default(),
             mode: Mode::default(),
+            trim: Trim::default(),
         }
     }
+}
+
+/// Frames at `rate` in `duration_ms` milliseconds, rounded, at least 1.
+fn frames_in(duration_ms: u64, rate: video::Rational) -> u64 {
+    let num = u128::from(duration_ms) * u128::from(rate.num);
+    let den = u128::from(rate.den) * 1000;
+    u64::try_from((num * 2 + den) / (den * 2))
+        .unwrap_or(u64::MAX)
+        .max(1)
 }
 
 /// Frame rate that gives exactly `stripes` frames over `duration_ms`
@@ -212,9 +237,20 @@ pub struct Barcode {
     pub colours: Vec<Srgb8>,
     /// The crop that was applied, if any.
     pub crop: Option<Crop>,
-    /// Length of the video's timeline in milliseconds, which the stripes
-    /// divide evenly.
+    /// Length of the part of the video's timeline that the stripes divide
+    /// evenly, in milliseconds: the whole video, or what is left of it after
+    /// trimming.
     pub duration_ms: u64,
+    /// The part of the video used, as milliseconds from its start
+    /// (`start..end`), when it was trimmed; `None` for the whole video.
+    pub trim: Option<(u64, u64)>,
+}
+
+impl Barcode {
+    /// Where the stripes start, in milliseconds from the start of the video.
+    pub fn start_ms(&self) -> u64 {
+        self.trim.map_or(0, |(start, _)| start)
+    }
 }
 
 /// The FFmpeg executables to use.
@@ -429,6 +465,87 @@ pub fn compute(
     })
 }
 
+/// Which part of a video is decoded, and how.
+struct Decoding {
+    /// Where the part used starts, in milliseconds.
+    start_ms: u64,
+    /// Where it ends, in milliseconds.
+    end_ms: u64,
+    /// True when that is not the whole video.
+    trimmed: bool,
+    /// The output frame rate.
+    frame_rate: video::Rational,
+    /// Frames expected from the part used.
+    expected: u64,
+    /// See [`FrameRequest::keyframes_only`].
+    keyframes_only: Option<u64>,
+}
+
+impl Decoding {
+    /// The part of the video `info` describes that `options` asks for.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::EmptyTrim`] when the trim leaves nothing.
+    fn new(info: &video::VideoInfo, options: &Options) -> Result<Self, Error> {
+        let video_ms = info.duration_ms();
+        let (start_ms, end_ms) = options.trim.span(video_ms).ok_or(Error::EmptyTrim {
+            trim: options.trim,
+            duration_ms: video_ms,
+        })?;
+        let trimmed = start_ms > 0 || end_ms < video_ms;
+        let duration_ms = end_ms - start_ms;
+        if trimmed {
+            log::info!(
+                "using {} to {} of {}",
+                crate::trim::clock_text(start_ms),
+                crate::trim::clock_text(end_ms),
+                crate::trim::clock_text(video_ms)
+            );
+        }
+        let (frame_rate, expected, keyframes_only) = match options.mode {
+            Mode::Full if trimmed => (
+                info.frame_rate,
+                frames_in(duration_ms, info.frame_rate),
+                None,
+            ),
+            Mode::Full => (info.frame_rate, info.expected_frames(), None),
+            Mode::Quick => (
+                quick_rate(options.stripes, duration_ms),
+                u64::from(options.stripes),
+                Some(duration_ms),
+            ),
+        };
+        Ok(Self {
+            start_ms,
+            end_ms,
+            trimmed,
+            frame_rate,
+            expected,
+            keyframes_only,
+        })
+    }
+
+    /// The frames to decode from `input`, cropped to `crop`.
+    fn request(&self, input: &Path, crop: Option<Crop>) -> FrameRequest {
+        FrameRequest {
+            input: input.to_path_buf(),
+            width: ANALYSIS_WIDTH,
+            height: ANALYSIS_HEIGHT,
+            frame_rate: self.frame_rate,
+            crop,
+            // Seeking before decoding is exact: frames before the start are
+            // decoded but not output, and time starts again at 0 there.
+            start_ms: (self.start_ms > 0).then_some(self.start_ms),
+            // A full render stops after the trimmed part's frames; a quick
+            // one stops at its duration (see `FrameRequest::keyframes_only`).
+            frame_limit: (self.trimmed && self.keyframes_only.is_none())
+                .then(|| u32::try_from(self.expected).unwrap_or(u32::MAX)),
+            keyframes_only: self.keyframes_only,
+        }
+    }
+}
+
 /// Like [`compute`], but `progress` can stop the work by returning
 /// [`ControlFlow::Break`]: `ffmpeg` is stopped at once and
 /// [`Error::Cancelled`] is returned. `progress` is also called once with no
@@ -452,23 +569,22 @@ pub fn compute_cancellable(
     }
     let started = Instant::now();
     log::info!(
-        "reading {} ({} render, {} stripes, {} colours, crop {})",
+        "reading {} ({} render, {} stripes, {} colours, crop {}{})",
         input.display(),
         options.mode,
         options.stripes,
         options.method,
-        options.crop
+        options.crop,
+        if options.trim.is_whole() {
+            String::new()
+        } else {
+            format!(", from {}", options.trim)
+        }
     );
     let info = probe(&tools.ffprobe, input)?;
-    let duration_ms = info.duration_ms();
-    let (frame_rate, expected, keyframes_only) = match options.mode {
-        Mode::Full => (info.frame_rate, info.expected_frames(), None),
-        Mode::Quick => (
-            quick_rate(options.stripes, duration_ms),
-            u64::from(options.stripes),
-            Some(duration_ms),
-        ),
-    };
+    let decoding = Decoding::new(&info, options)?;
+    let (start_ms, end_ms, expected) = (decoding.start_ms, decoding.end_ms, decoding.expected);
+    let duration_ms = end_ms - start_ms;
     let plan = ChunkPlan::new(options.stripes, expected)?;
     let crop = match options.crop {
         CropMode::Auto => detect_crop(&tools.ffmpeg, input, &info)?,
@@ -487,22 +603,13 @@ pub fn compute_cancellable(
         info.width,
         info.height,
         info.frame_rate.readable(),
-        frame_rate.readable()
+        decoding.frame_rate.readable()
     );
     match crop {
         Some(crop) => log::info!("cropping to {crop}"),
         None => log::info!("not cropping"),
     }
-    let request = FrameRequest {
-        input: input.to_path_buf(),
-        width: ANALYSIS_WIDTH,
-        height: ANALYSIS_HEIGHT,
-        frame_rate,
-        crop,
-        start_ms: None,
-        frame_limit: None,
-        keyframes_only,
-    };
+    let request = decoding.request(input, crop);
 
     let mut collector = match options.method {
         Method::Average => Collector::Average(StripeAverager::new(plan)),
@@ -544,6 +651,7 @@ pub fn compute_cancellable(
         colours,
         crop,
         duration_ms,
+        trim: decoding.trimmed.then_some((start_ms, end_ms)),
     })
 }
 
@@ -794,6 +902,36 @@ mod tests {
             (ratio / expected - 1.0_f64).abs() < 1e-6_f64,
             "{ratio} vs {expected}"
         );
+    }
+
+    #[test]
+    fn frames_in_a_trimmed_part_are_counted_at_the_rate() {
+        let rate = |num, den| video::Rational { num, den };
+        assert_eq!(frames_in(2000, rate(24, 1)), 48);
+        assert_eq!(frames_in(1000, rate(24_000, 1001)), 24);
+        // 8879 s at 23.976 fps: 212 883.1 frames.
+        assert_eq!(frames_in(8_879_000, rate(24_000, 1001)), 212_883);
+        // Halves round up; nothing is still one frame.
+        assert_eq!(frames_in(500, rate(3, 1)), 2);
+        assert_eq!(frames_in(0, rate(24, 1)), 1);
+    }
+
+    #[test]
+    fn an_empty_trim_is_explained() {
+        use crate::trim::TimePoint;
+        let err = Error::EmptyTrim {
+            trim: Trim {
+                start: Some(TimePoint::FromStart(90_000)),
+                end: Some(TimePoint::FromEnd(60_000)),
+            },
+            duration_ms: 120_000,
+        };
+        assert_eq!(
+            err.to_string(),
+            "nothing is left of the 2:00 video from 1:30 to -1:00: \
+             the start must come before the end"
+        );
+        assert_eq!(Options::new(5).trim, Trim::default());
     }
 
     #[test]

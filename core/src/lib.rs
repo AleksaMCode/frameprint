@@ -21,6 +21,7 @@ pub mod metadata;
 pub mod output;
 pub mod render;
 pub mod svg;
+pub mod trim;
 pub mod video;
 
 /// Version of the frameprint core library, as set in `Cargo.toml`.

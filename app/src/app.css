@@ -129,6 +129,7 @@ output {
 
 select,
 input[type="number"],
+input[type="text"],
 button {
   font: inherit;
   color: inherit;
@@ -136,6 +137,15 @@ button {
   border: 1px solid var(--line);
   border-radius: 6px;
   background: var(--bg);
+}
+
+/* Menus and typed fields are the same height (a menu is a little taller on
+   its own). */
+select,
+input[type="number"],
+input[type="text"] {
+  box-sizing: border-box;
+  height: 35px;
 }
 
 input.invalid {

@@ -114,9 +114,17 @@ pub(crate) fn escape(text: &str) -> String {
 /// 1920:800:0:140.`
 fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) -> String {
     let stripes = barcode.colours.len();
+    let part = match barcode.trim {
+        Some((start, end)) => format!(
+            "from {} to {} ({})",
+            crate::trim::clock_text(start),
+            crate::trim::clock_text(end),
+            duration(barcode.duration_ms)
+        ),
+        None => format!("({})", duration(barcode.duration_ms)),
+    };
     let mut text = format!(
-        "A movie barcode of {file} ({}): {stripes} {}",
-        duration(barcode.duration_ms),
+        "A movie barcode of {file} {part}: {stripes} {}",
         if stripes == 1 { "stripe" } else { "stripes" }
     );
     // Writing to a String cannot fail.
@@ -177,7 +185,29 @@ mod tests {
             colours: vec![Srgb8::new(1, 2, 3); stripes],
             crop: crop.map(|crop| crop.parse().unwrap()),
             duration_ms,
+            trim: None,
         }
+    }
+
+    #[test]
+    fn a_trimmed_barcode_says_which_part() {
+        let trimmed = Barcode {
+            trim: Some((12_000, 8_879_000)),
+            ..barcode(10, 8_867_000, None)
+        };
+        let metadata = Metadata::new(
+            &trimmed,
+            &Options::new(10),
+            Path::new("Inception.mkv"),
+            Layout::Strip,
+        );
+        assert!(
+            metadata.description.starts_with(
+                "A movie barcode of Inception.mkv from 0:12 to 2:27:59 (2:27:47): 10 stripes"
+            ),
+            "{}",
+            metadata.description
+        );
     }
 
     #[test]

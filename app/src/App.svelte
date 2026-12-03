@@ -5,7 +5,7 @@
   import About from "./About.svelte";
   import * as api from "./lib/api";
   import { draw, type Layout } from "./lib/draw";
-  import { fileName, formatDuration, percent, saveName } from "./lib/format";
+  import { fileName, formatDuration, isTimeOrEmpty, percent, saveName } from "./lib/format";
   import { Pipeline, type Status } from "./lib/pipeline";
 
   const VIDEO_EXTENSIONS = [
@@ -71,6 +71,9 @@
   let vibrance = $state(1);
   let crop = $state<api.CropChoice>("auto");
   let stripes = $state(1920);
+  // The part of the video to use, as typed: empty for its start or end.
+  let start = $state("");
+  let end = $state("");
   /** Bumped to render the same video again, e.g. after a cancel. */
   let attempt = $state(0);
   // How to show and save it.
@@ -102,6 +105,8 @@
   const FILLING: readonly Layout[] = ["strip", "squares", "squares-in", "grid"];
   const ratio = $derived(FILLING.includes(layout) ? (RATIOS[size] ?? 16 / 9) : 1);
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
+  const startValid = $derived(isTimeOrEmpty(start));
+  const endValid = $derived(isTimeOrEmpty(end));
 
   // Re-render when the video or a setting that changes the colours changes
   // (layout, hole, turns, row length and size only redraw). The run for the old values stops at
@@ -112,7 +117,9 @@
     // eslint-disable-next-line @typescript-eslint/no-meaningless-void-operator -- reading attempt makes this effect depend on it, so choosing the same video again starts a new run
     void attempt;
     const request =
-      input !== null && stripesValid ? { input, stripes, method, k, vibrance, crop } : null;
+      input !== null && stripesValid && startValid && endValid
+        ? { input, stripes, method, k, vibrance, crop, start: start.trim(), end: end.trim() }
+        : null;
     untrack(() => {
       void stop();
     });
@@ -314,6 +321,28 @@
           class:invalid={!stripesValid}
         />
       </label>
+      <label title="Where to start, e.g. 1:30 or 90s, to skip logos before the film">
+        Start
+        <input
+          type="text"
+          placeholder="0:00"
+          spellcheck="false"
+          autocomplete="off"
+          bind:value={start}
+          class:invalid={!startValid}
+        />
+      </label>
+      <label title="Where to stop, e.g. 2:27:59, or -5s for five seconds before the end">
+        End
+        <input
+          type="text"
+          placeholder="the end"
+          spellcheck="false"
+          autocomplete="off"
+          bind:value={end}
+          class:invalid={!endValid}
+        />
+      </label>
     </fieldset>
 
     <fieldset>
@@ -434,7 +463,10 @@
         <p class="details">
           {result.mode === "quick" ? "Quick preview" : "Full render"} · {result.colours.length} stripes
           ·
-          {formatDuration(result.durationMs)} · {result.crop === null
+          {result.trim === null
+            ? formatDuration(result.durationMs)
+            : `${formatDuration(result.trim[0])} to ${formatDuration(result.trim[1])}`} · {result.crop ===
+          null
             ? "no crop"
             : `crop ${result.crop}`}
         </p>

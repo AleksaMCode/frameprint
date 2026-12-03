@@ -16,6 +16,7 @@ use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::logging;
 use frameprint_core::output::{self, Format};
 use frameprint_core::render::{self, Layout, Size};
+use frameprint_core::trim::{self, TimePoint, Trim};
 use frameprint_core::video::{self, Progress};
 use log::LevelFilter;
 
@@ -125,6 +126,16 @@ struct Args {
     /// rotation the file asks players to apply).
     #[arg(long, default_value_t = CropMode::Auto, value_name = "auto|off|W:H:X:Y")]
     crop: CropMode,
+
+    /// Start this far into the video, e.g. 1:30, 90s or 2m, to skip logos
+    /// before the film. With a minus, a time before the end: -10m.
+    #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+    start: Option<TimePoint>,
+
+    /// Stop at this time, e.g. 2:27:59, or with a minus this long before
+    /// the end, e.g. -5s to skip a card after the credits.
+    #[arg(long, value_name = "TIME", allow_hyphen_values = true)]
+    end: Option<TimePoint>,
 
     /// Don't print progress. Errors and the final summary are still printed.
     #[arg(short, long)]
@@ -294,6 +305,14 @@ impl Args {
         })
     }
 
+    /// The part of the video to use, from --start and --end.
+    const fn trim(&self) -> Trim {
+        Trim {
+            start: self.start,
+            end: self.end,
+        }
+    }
+
     /// The dominant-colour settings, with defaults for options not given.
     fn dominant_settings(&self) -> dominant::Settings {
         dominant::Settings {
@@ -394,7 +413,13 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
         Layout::Grid { row_seconds } if args.stripes.is_none() => {
             let info = video::probe(&tools.ffprobe, &args.input)
                 .with_context(|| format!("could not read {}", args.input.display()))?;
-            args.grid_stripes(row_seconds, info.duration_ms())
+            // Only the part used is laid out in rows.
+            let whole = info.duration_ms();
+            let used = args
+                .trim()
+                .span(whole)
+                .map_or(whole, |(start, end)| end - start);
+            args.grid_stripes(row_seconds, used)
         }
         _ => args.stripe_count(),
     };
@@ -403,6 +428,7 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
         method: args.method,
         dominant: args.dominant_settings(),
         mode: if args.quick { Mode::Quick } else { Mode::Full },
+        trim: args.trim(),
         ..Options::new(stripes)
     };
     let barcode = barcode::compute(&tools, &args.input, &options, &mut |progress| {
@@ -425,6 +451,9 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
         .dpi
         .map_or_else(String::new, |dpi| format!(", {dpi} DPI"));
     let quick = if args.quick { ", quick preview" } else { "" };
+    let part = barcode.trim.map_or_else(String::new, |(start, end)| {
+        format!(", {} to {}", trim::clock_text(start), trim::clock_text(end))
+    });
     let shape = match layout {
         Layout::Strip => String::new(),
         round => format!("{round}, "),
@@ -435,7 +464,7 @@ fn run(args: &Args, log: &mut impl Write) -> Result<String> {
         .map(|path| path.display().to_string())
         .collect();
     Ok(format!(
-        "Wrote {} ({shape}{}x{}{dpi}, {} stripes, {crop}{quick})",
+        "Wrote {} ({shape}{}x{}{dpi}, {} stripes{part}, {crop}{quick})",
         outputs.join(", "),
         size.width,
         size.height,
@@ -763,6 +792,38 @@ mod tests {
     }
 
     #[test]
+    fn start_and_end_take_times_from_either_end() {
+        let args = parse(&[
+            "film.mkv", "-o", "out.png", "--start", "1:30", "--end", "-5s",
+        ])
+        .unwrap();
+        assert_eq!(
+            args.trim(),
+            Trim {
+                start: Some(TimePoint::FromStart(90_000)),
+                end: Some(TimePoint::FromEnd(5000)),
+            }
+        );
+        // A leading minus is a value, not an option, in either form.
+        let args = parse(&["film.mkv", "-o", "out.png", "--start=-10m"]).unwrap();
+        assert_eq!(args.trim().start, Some(TimePoint::FromEnd(600_000)));
+        assert_eq!(args.trim().end, None);
+        assert!(
+            parse(&["film.mkv", "-o", "out.png"])
+                .unwrap()
+                .trim()
+                .is_whole()
+        );
+        let err = parse(&["film.mkv", "-o", "out.png", "--end", "soon"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ValueValidation);
+        assert!(
+            err.to_string()
+                .contains("expected a time such as 1:23:45, 90s or -5s"),
+            "{err}"
+        );
+    }
+
+    #[test]
     fn grids_have_rows_of_five_minutes_and_a_stripe_per_pixel_of_row() {
         let grid = |extra: &[&str]| {
             let mut args = vec!["film.mkv", "-o", "out.png", "--layout", "grid"];
@@ -1070,6 +1131,8 @@ mod tests {
             k: None,
             vibrance: None,
             crop: CropMode::Auto,
+            start: None,
+            end: None,
             quiet: false,
             verbose: 0,
         };

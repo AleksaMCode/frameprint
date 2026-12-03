@@ -285,6 +285,8 @@ mod tests {
             k: 5,
             vibrance: 1.0,
             crop: CropChoice::Off,
+            start: String::new(),
+            end: String::new(),
         }
     }
 
@@ -372,6 +374,7 @@ mod tests {
             colours: vec![Srgb8::new(255, 0, 0), Srgb8::new(0, 0, 255)],
             crop: None,
             duration_ms: 1000,
+            trim: None,
         };
         *session.latest.lock().unwrap() = Some(Rendered {
             barcode,

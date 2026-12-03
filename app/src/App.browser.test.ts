@@ -101,6 +101,8 @@ describe("the main window", () => {
       k: 5,
       vibrance: 1,
       crop: "auto",
+      start: "",
+      end: "",
     });
     await expect.element(page.getByText("Reading the video…")).toBeVisible();
     quick.progress(5, 10);
@@ -336,6 +338,58 @@ describe("the main window", () => {
     await expect.element(stripes).not.toHaveClass("invalid");
     await expect.poll(() => backend.renders.length).toBe(2);
     expect(backend.latest.request.stripes).toBe(8);
+  });
+
+  it("renders only part of the film, and says which part", async () => {
+    await openFilm();
+    const start = page.getByRole("textbox", { name: "Start" });
+    const end = page.getByRole("textbox", { name: "End" });
+    await expect.element(start).toHaveValue("");
+    await expect.element(end).toHaveAttribute("placeholder", "the end");
+    // Not a time: flagged, and not rendered.
+    await end.fill("soon");
+    await expect.element(end).toHaveClass("invalid");
+    await settle();
+    expect(backend.renders).toHaveLength(1);
+    // Times from the start and before the end.
+    await start.fill(" 0:12 ");
+    await end.fill("-5s");
+    await expect.element(end).not.toHaveClass("invalid");
+    await expect.poll(() => backend.renders.length).toBe(2);
+    expect(backend.latest.request).toMatchObject({ start: "0:12", end: "-5s", mode: "quick" });
+    backend.latest.finish(["#ff0000", "#0000ff"], {
+      durationMs: 8_867_000,
+      trim: [12_000, 8_879_000],
+    });
+    await expect
+      .element(page.getByText(/^Quick preview\s+·\s+2 stripes\s+·\s+0:12 to 2:27:59\s+·/))
+      .toBeVisible();
+    // Clearing them uses the whole film again.
+    await start.fill("");
+    await end.fill("");
+    await expect.poll(() => backend.latest.request.end).toBe("");
+    expect(backend.latest.request.start).toBe("");
+  });
+
+  it("draws the Start and End fields like the other settings", async () => {
+    await openFilm();
+    const look = (element: Element): string[] => {
+      const style = getComputedStyle(element);
+      return [
+        style.height,
+        style.padding,
+        style.border,
+        style.borderRadius,
+        style.backgroundColor,
+        style.color,
+        style.font,
+      ];
+    };
+    const stripes = look(page.getByRole("spinbutton", { name: "Stripes" }).element());
+    expect(look(page.getByRole("combobox", { name: "Stripe colour" }).element())).toEqual(stripes);
+    for (const name of ["Start", "End"]) {
+      expect(look(page.getByRole("textbox", { name }).element())).toEqual(stripes);
+    }
   });
 
   it("cancels a render", async () => {
@@ -575,9 +629,11 @@ describe("the main window", () => {
       ["grid", "Grid · rows read like text"],
     ]);
 
-    // Tab from the stripe count lands on it.
+    // Tab from the stripe count passes the start and end, then lands on it.
     await page.getByRole("spinbutton", { name: "Stripes" }).click();
     await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(page.getByRole("textbox", { name: "Start" }).element());
+    await userEvent.keyboard("{Tab}{Tab}");
     expect(document.activeElement).toBe(shape.element());
 
     // The hole is offered for the wheel only.

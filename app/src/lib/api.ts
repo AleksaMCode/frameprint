@@ -16,12 +16,19 @@ export interface RenderRequest {
   k: number;
   vibrance: number;
   crop: CropChoice;
+  /** Where to start, as typed (see `parseTime`); empty for the beginning. */
+  start: string;
+  /** Where to stop, as typed; empty for the end. */
+  end: string;
 }
 
 export interface RenderResult {
   colours: string[];
   crop: string | null;
+  /** Length of the part of the video used. */
   durationMs: number;
+  /** Where that part starts and ends, in milliseconds, when trimmed. */
+  trim: [number, number] | null;
   mode: Mode;
 }
 

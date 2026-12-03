@@ -9,10 +9,12 @@ const REQUEST: Omit<RenderRequest, "mode"> = {
   k: 5,
   vibrance: 1,
   crop: "auto",
+  start: "",
+  end: "",
 };
 
 function result(mode: "quick" | "full", colour: string): RenderResult {
-  return { colours: [colour], crop: null, durationMs: 1000, mode };
+  return { colours: [colour], crop: null, durationMs: 1000, trim: null, mode };
 }
 
 /** A render whose calls finish when the test says so. */

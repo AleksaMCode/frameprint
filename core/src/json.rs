@@ -12,6 +12,7 @@
 //!   "version": 1,
 //!   "input": "film.mkv",
 //!   "duration": 7200.500,
+//!   "trim": {"start": 12.000, "end": 7212.500},
 //!   "mode": "full",
 //!   "method": "average",
 //!   "crop": {"width": 1920, "height": 800, "x": 0, "y": 140},
@@ -36,6 +37,11 @@ pub const VERSION: u32 = 1;
 /// of the duration, in seconds with millisecond precision; `lightness` is
 /// the Oklab lightness of its colour, from 0 (black) to 1 (white).
 ///
+/// For a trimmed video, `duration` is the length of the part used, `trim`
+/// gives where it starts and ends in the video, and stripe times are times
+/// in the video, so they start at the trim's start. Without trimming there
+/// is no `trim`.
+///
 /// Only the input's file name is written, not the folder it is in, so the
 /// file can be shared without revealing where the video is kept.
 pub fn stripes(barcode: &Barcode, options: &Options, input: &Path) -> String {
@@ -48,6 +54,14 @@ pub fn stripes(barcode: &Barcode, options: &Options, input: &Path) -> String {
     let _ = writeln!(json, "  \"version\": {VERSION},");
     let _ = writeln!(json, "  \"input\": {},", string(&name));
     let _ = writeln!(json, "  \"duration\": {},", seconds(barcode.duration_ms));
+    if let Some((start, end)) = barcode.trim {
+        let _ = writeln!(
+            json,
+            "  \"trim\": {{\"start\": {}, \"end\": {}}},",
+            seconds(start),
+            seconds(end)
+        );
+    }
     let _ = writeln!(json, "  \"mode\": \"{}\",", options.mode);
     let _ = writeln!(json, "  \"method\": \"{}\",", options.method);
     if options.method == Method::Dominant {
@@ -70,13 +84,14 @@ pub fn stripes(barcode: &Barcode, options: &Options, input: &Path) -> String {
     let _ = writeln!(json, "  \"crop\": {crop},");
     json.push_str("  \"stripes\": [\n");
     let count = barcode.colours.len();
+    let start = barcode.start_ms();
     for (index, colour) in barcode.colours.iter().enumerate() {
         let comma = if index + 1 < count { "," } else { "" };
         let _ = writeln!(
             json,
             "    {{\"start\": {}, \"end\": {}, \"colour\": \"{colour}\", \"lightness\": {:.4}}}{comma}",
-            seconds(share(barcode.duration_ms, index, count)),
-            seconds(share(barcode.duration_ms, index + 1, count)),
+            seconds(start + share(barcode.duration_ms, index, count)),
+            seconds(start + share(barcode.duration_ms, index + 1, count)),
             colour.to_oklab().l.clamp(0.0_f64, 1.0_f64)
         );
     }
@@ -123,6 +138,7 @@ mod tests {
             ],
             crop: None,
             duration_ms: 2000,
+            trim: None,
         }
     }
 
@@ -185,6 +201,35 @@ mod tests {
         assert_eq!(stripes.len(), 3);
         assert_eq!(stripes[2]["end"], 2.0);
         assert_eq!(stripes[0]["colour"], "#ff0000");
+    }
+
+    #[test]
+    fn a_trimmed_barcode_gives_times_in_the_video() {
+        let trimmed = Barcode {
+            duration_ms: 2000,
+            trim: Some((10_000, 12_000)),
+            ..barcode()
+        };
+        let json = stripes(&trimmed, &Options::new(3), Path::new("red.mkv"));
+        assert!(
+            json.contains(
+                "  \"duration\": 2.000,
+  \"trim\": {\"start\": 10.000, \"end\": 12.000},
+"
+            ),
+            "{json}"
+        );
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let stripes = value["stripes"].as_array().unwrap();
+        assert_eq!(stripes[0]["start"], 10.0);
+        assert_eq!(stripes[1]["start"], 10.667);
+        assert_eq!(stripes[2]["end"], 12.0);
+        // Untrimmed, there is no trim at all.
+        assert!(!stripes_text().contains("trim"));
+    }
+
+    fn stripes_text() -> String {
+        stripes(&barcode(), &Options::new(3), Path::new("red.mkv"))
     }
 
     #[test]

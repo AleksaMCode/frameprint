@@ -11,6 +11,63 @@ export function formatDuration(ms: number): string {
     : `${minutes}:${seconds}`;
 }
 
+/** Seconds with up to three decimals, in milliseconds. */
+function secondsMs(text: string): number | null {
+  const match = /^(\d+)(?:\.(\d{1,3}))?$/.exec(text);
+  if (match === null) {
+    return null;
+  }
+  return Number(match[1]) * 1000 + Number((match[2] ?? "").padEnd(3, "0"));
+}
+
+/**
+ * A time as the app's Start and End fields take it, as the Rust side reads
+ * it: a clock (`1:23:45`, `83:45`, `0:05.5`), units (`1h23m45s`, `90s`,
+ * `5m`) or plain seconds (`90`), with a minus for a time before the end
+ * (`-5s`). `null` if it is not a time.
+ */
+export function parseTime(text: string): { fromEnd: boolean; ms: number } | null {
+  let time = text.trim().toLowerCase();
+  const fromEnd = time.startsWith("-");
+  if (fromEnd) {
+    time = time.slice(1);
+  }
+  let ms: number | null;
+  if (time.includes(":")) {
+    const parts = time.split(":");
+    const secs = secondsMs(parts.pop() ?? "");
+    const whole = parts.map((part) => (/^\d+$/.test(part) ? Number(part) : Number.NaN));
+    const hours = whole.length === 2 ? (whole[0] ?? Number.NaN) : 0;
+    const minutes = whole.at(-1) ?? Number.NaN;
+    if (
+      secs === null ||
+      secs >= 60_000 ||
+      whole.length > 2 ||
+      Number.isNaN(hours) ||
+      Number.isNaN(minutes) ||
+      (whole.length === 2 && minutes >= 60)
+    ) {
+      return null;
+    }
+    ms = (hours * 60 + minutes) * 60_000 + secs;
+  } else if (/[hms]$/.test(time)) {
+    const match = /^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+(?:\.\d{1,3})?)s)?$/.exec(time);
+    if (match === null) {
+      return null;
+    }
+    const [, hours = "0", minutes = "0", secs = "0"] = match;
+    ms = Number(hours) * 3_600_000 + Number(minutes) * 60_000 + (secondsMs(secs) ?? 0);
+  } else {
+    ms = secondsMs(time);
+  }
+  return ms === null ? null : { fromEnd, ms };
+}
+
+/** True when `text` is empty or a time (see {@link parseTime}). */
+export function isTimeOrEmpty(text: string): boolean {
+  return text.trim() === "" || parseTime(text) !== null;
+}
+
 /** Progress as a whole percentage, 0 to 100. */
 export function percent(done: number, expected: number): number {
   if (expected <= 0) {

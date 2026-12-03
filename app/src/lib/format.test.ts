@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { fileName, formatDuration, percent, saveName, splitAuthor } from "./format";
+import {
+  fileName,
+  formatDuration,
+  isTimeOrEmpty,
+  parseTime,
+  percent,
+  saveName,
+  splitAuthor,
+} from "./format";
 
 describe("formatDuration", () => {
   it("shows minutes and seconds, and hours when needed", () => {
@@ -7,6 +15,65 @@ describe("formatDuration", () => {
     expect(formatDuration(65_400)).toBe("1:05");
     expect(formatDuration(7_200_500)).toBe("2:00:01");
     expect(formatDuration(3_599_499)).toBe("59:59");
+  });
+});
+
+describe("parseTime", () => {
+  it("reads clocks, units and seconds, as the Rust side does", () => {
+    const cases: [string, number][] = [
+      ["1:23:45", 5_025_000],
+      ["83:45", 5_025_000],
+      ["0:05.5", 5500],
+      ["2:27:59.25", 8_879_250],
+      ["1h23m45s", 5_025_000],
+      ["1h", 3_600_000],
+      ["5m", 300_000],
+      ["90s", 90_000],
+      ["2.5s", 2500],
+      ["1m0.125s", 60_125],
+      ["90", 90_000],
+      ["0.001", 1],
+      [" 12 ", 12_000],
+      ["1H30M", 5_400_000],
+    ];
+    for (const [text, ms] of cases) {
+      expect(parseTime(text), text).toEqual({ fromEnd: false, ms });
+    }
+    expect(parseTime("-5s")).toEqual({ fromEnd: true, ms: 5000 });
+    expect(parseTime("-0:30")).toEqual({ fromEnd: true, ms: 30_000 });
+  });
+
+  it("refuses what the Rust side refuses", () => {
+    for (const text of [
+      "",
+      "-",
+      "abc",
+      "1:2:3:4",
+      "1:60:00",
+      "1:00:60",
+      "0:61",
+      "1.5m",
+      "5s5m",
+      "5m5m",
+      "5x",
+      "1.",
+      ".5",
+      "1.2345",
+      ":30",
+      "1::30",
+      "--5s",
+      "5 s",
+      "s",
+    ]) {
+      expect(parseTime(text), text).toBeNull();
+    }
+  });
+
+  it("lets an empty field through", () => {
+    expect(isTimeOrEmpty("")).toBe(true);
+    expect(isTimeOrEmpty("  ")).toBe(true);
+    expect(isTimeOrEmpty("-5s")).toBe(true);
+    expect(isTimeOrEmpty("soon")).toBe(false);
   });
 });
 
