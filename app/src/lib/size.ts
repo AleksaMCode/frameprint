@@ -25,3 +25,38 @@ export function checkSize(
     tooLarge,
   };
 }
+
+/** Where the preview canvas sits in its frame, and its pixel buffer's size. */
+export interface PreviewFit {
+  /** CSS width, in CSS pixels; may be fractional, or 0 for an empty frame. */
+  width: number;
+  /** CSS height, as `width`. */
+  height: number;
+  /** Width of the canvas's pixel buffer: at least 1. */
+  pixelWidth: number;
+  /** Height of the canvas's pixel buffer: at least 1. */
+  pixelHeight: number;
+}
+
+/**
+ * The largest `ratio` (width / height) shape that fits a `frameWidth` ×
+ * `frameHeight` frame, and the canvas pixels for it at `scale` device pixels
+ * per CSS pixel. The CSS size keeps its fractions, so even a 1 × 32768 shape
+ * stays inside the frame; only the pixel buffer, which cannot be empty, is
+ * raised to at least one pixel a side.
+ */
+export function fitPreview(
+  frameWidth: number,
+  frameHeight: number,
+  ratio: number,
+  scale: number,
+): PreviewFit {
+  const width = Math.max(0, Math.min(frameWidth, frameHeight * ratio));
+  const height = Math.max(0, Math.min(frameHeight, width / ratio));
+  return {
+    width,
+    height,
+    pixelWidth: Math.max(1, Math.round(width * scale)),
+    pixelHeight: Math.max(1, Math.round(height * scale)),
+  };
+}

@@ -14,7 +14,7 @@
     uprightLabel,
   } from "./lib/format";
   import { FULL_ONLY, MODES, Pipeline, type Status } from "./lib/pipeline";
-  import { checkSize, MAX_SIDE, sideValid } from "./lib/size";
+  import { checkSize, fitPreview, MAX_SIDE, sideValid } from "./lib/size";
 
   const VIDEO_EXTENSIONS = [
     "mkv",
@@ -186,13 +186,11 @@
     if (canvas === null) {
       return;
     }
-    const scale = window.devicePixelRatio || 1;
-    const width = Math.max(1, Math.min(frameWidth, frameHeight * ratio));
-    const height = Math.max(1, width / ratio);
-    canvas.style.width = `${width}px`;
-    canvas.style.height = `${height}px`;
-    canvas.width = Math.round(width * scale);
-    canvas.height = Math.round(height * scale);
+    const fit = fitPreview(frameWidth, frameHeight, ratio, window.devicePixelRatio || 1);
+    canvas.style.width = `${String(fit.width)}px`;
+    canvas.style.height = `${String(fit.height)}px`;
+    canvas.width = fit.pixelWidth;
+    canvas.height = fit.pixelHeight;
     const context = canvas.getContext("2d");
     if (context !== null && result !== null) {
       draw(context, result.colours, layout, {
