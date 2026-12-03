@@ -14,6 +14,7 @@
     uprightLabel,
   } from "./lib/format";
   import { Pipeline, type Status } from "./lib/pipeline";
+  import { checkSize, MAX_SIDE, sideValid } from "./lib/size";
 
   const VIDEO_EXTENSIONS = [
     "mkv",
@@ -56,24 +57,16 @@
     { value: 900, label: "15 minutes" },
   ];
 
+  /** The preset sizes, in pixels, for the preview's shape and to fill in a custom size. */
   const SIZES = [
-    { value: "hd", label: "HD · 1920 × 1080" },
-    { value: "4k", label: "4K · 3840 × 2160" },
-    { value: "a3", label: "A3 print · 300 DPI" },
-    { value: "a2", label: "A2 print · 300 DPI" },
-    { value: "1080x1080", label: "Square · 1080 × 1080" },
-    { value: "3000x3000", label: "Square · 3000 × 3000" },
+    { value: "hd", label: "HD · 1920 × 1080", width: 1920, height: 1080 },
+    { value: "4k", label: "4K · 3840 × 2160", width: 3840, height: 2160 },
+    { value: "a3", label: "A3 print · 300 DPI", width: 4961, height: 3508 },
+    { value: "a2", label: "A2 print · 300 DPI", width: 7016, height: 4961 },
+    { value: "1080x1080", label: "Square · 1080 × 1080", width: 1080, height: 1080 },
+    { value: "3000x3000", label: "Square · 3000 × 3000", width: 3000, height: 3000 },
   ] as const;
-
-  /** Width ÷ height of each size, for the preview's shape. */
-  const RATIOS: Record<string, number> = {
-    hd: 16 / 9,
-    "4k": 16 / 9,
-    a3: 4961 / 3508,
-    a2: 7016 / 4961,
-    "1080x1080": 1,
-    "3000x3000": 1,
-  };
+  const CUSTOM = "custom";
 
   // What to render.
   let input = $state<string | null>(null);
@@ -93,6 +86,9 @@
   let turns = $state(5);
   let rowSeconds = $state(300);
   let size = $state<string>("hd");
+  // A custom size, used exactly as typed (not turned upright).
+  let customWidth = $state<number | null>(1920);
+  let customHeight = $state<number | null>(1080);
 
   let result = $state<api.RenderResult | null>(null);
   let status = $state<Status | null>(null);
@@ -122,11 +118,26 @@
     "skyline",
     "waveform",
   ];
-  // A vertical strip turns a landscape size upright, as it is saved.
+  // A vertical strip turns a landscape preset upright, as it is saved; a
+  // custom size keeps the shape it was given.
   const upright = $derived(layout === "strip-vertical");
-  const sizeRatio = $derived(RATIOS[size] ?? 16 / 9);
+  const custom = $derived(size === CUSTOM);
+  const customCheck = $derived(checkSize(customWidth, customHeight));
+  const sizeValid = $derived(!custom || (customCheck.width && customCheck.height));
+  const preset = $derived(SIZES.find((option) => option.value === size) ?? SIZES[0]);
+  const sizeRatio = $derived(
+    custom
+      ? sideValid(customWidth) && sideValid(customHeight)
+        ? customWidth / customHeight
+        : 16 / 9
+      : preset.width / preset.height,
+  );
   const ratio = $derived(
-    FILLING.includes(layout) ? (upright ? Math.min(sizeRatio, 1 / sizeRatio) : sizeRatio) : 1,
+    FILLING.includes(layout)
+      ? upright && !custom
+        ? Math.min(sizeRatio, 1 / sizeRatio)
+        : sizeRatio
+      : 1,
   );
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
   const startValid = $derived(isTimeOrEmpty(start));
@@ -252,6 +263,19 @@
     }
   }
 
+  /**
+   * Picks a size; choosing Custom… fills its fields with the size it replaces,
+   * as that size was shown (upright for a vertical strip).
+   */
+  function chooseSize(next: string): void {
+    if (next === CUSTOM && !custom) {
+      const turn = upright && preset.width > preset.height;
+      customWidth = turn ? preset.height : preset.width;
+      customHeight = turn ? preset.width : preset.height;
+    }
+    size = next;
+  }
+
   async function saveAs(extension: "png" | "svg" | "json"): Promise<void> {
     if (input === null || result === null) {
       return;
@@ -269,7 +293,14 @@
     try {
       // Described from what was saved, not from `result`: another video or a
       // newer render may be showing by the time saving finishes.
-      const saved = await api.save({ path, layout, hole, turns, rowSeconds, size });
+      const saved = await api.save({
+        path,
+        layout,
+        hole,
+        turns,
+        rowSeconds,
+        size: custom ? `${String(customWidth)}x${String(customHeight)}` : size,
+      });
       const preview =
         saved.mode === "quick" ? " (from the quick preview; the full render isn't finished)" : "";
       notice = `Saved ${fileName(path)}${preview}`;
@@ -416,18 +447,67 @@
       <legend>Save</legend>
       <label>
         Size
-        <select bind:value={size}>
+        <select
+          value={size}
+          onchange={(event) => {
+            chooseSize(event.currentTarget.value);
+          }}
+        >
           {#each SIZES as option (option.value)}
             <option value={option.value}>
               {upright ? uprightLabel(option.label) : option.label}
             </option>
           {/each}
+          <option value={CUSTOM}>Custom…</option>
         </select>
       </label>
+      {#if custom}
+        <label>
+          Width
+          <input
+            type="number"
+            min="1"
+            max={MAX_SIDE}
+            step="1"
+            bind:value={customWidth}
+            class:invalid={!customCheck.width}
+          />
+        </label>
+        <label>
+          Height
+          <input
+            type="number"
+            min="1"
+            max={MAX_SIDE}
+            step="1"
+            bind:value={customHeight}
+            class:invalid={!customCheck.height}
+          />
+        </label>
+        {#if customCheck.tooLarge}
+          <p class="size-note">at most 100 million pixels</p>
+        {/if}
+      {/if}
       <div class="save">
-        <button type="button" disabled={result === null} onclick={() => saveAs("png")}>PNG</button>
-        <button type="button" disabled={result === null} onclick={() => saveAs("svg")}>SVG</button>
-        <button type="button" disabled={result === null} onclick={() => saveAs("json")}>
+        <button
+          type="button"
+          disabled={result === null || !sizeValid}
+          onclick={() => saveAs("png")}
+        >
+          PNG
+        </button>
+        <button
+          type="button"
+          disabled={result === null || !sizeValid}
+          onclick={() => saveAs("svg")}
+        >
+          SVG
+        </button>
+        <button
+          type="button"
+          disabled={result === null || !sizeValid}
+          onclick={() => saveAs("json")}
+        >
           JSON
         </button>
       </div>

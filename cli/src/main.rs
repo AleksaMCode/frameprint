@@ -15,7 +15,7 @@ use frameprint_core::dominant;
 use frameprint_core::ffmpeg::{Search, Tool};
 use frameprint_core::logging;
 use frameprint_core::output::{self, Format};
-use frameprint_core::render::{self, Layout, Size};
+use frameprint_core::render::{self, Layout, Size, SizeChoice};
 use frameprint_core::trim::{self, TimePoint, Trim};
 use frameprint_core::video::{self, Progress};
 use log::LevelFilter;
@@ -68,9 +68,9 @@ struct Args {
         long,
         value_name = "PRESET|WxH",
         conflicts_with_all = ["width", "height"],
-        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT; a wheel or rings are centred, as large as fits, and a vertical strip turns a landscape size upright [default: hd, 1080x1920 for a vertical strip, or 1080x1080 for a wheel or rings]"
+        help = "Image size: hd (1920x1080), 4k (3840x2160), a3 or a2 (landscape at 300 DPI, for print), or WIDTHxHEIGHT; a wheel or rings are centred, as large as fits, and a vertical strip turns a landscape preset upright (WIDTHxHEIGHT is used as given) [default: hd, 1080x1920 for a vertical strip, or 1080x1080 for a wheel or rings]"
     )]
-    size: Option<Size>,
+    size: Option<SizeChoice>,
 
     /// Image width in pixels, instead of --size [default: 1920, or 1080 for
     /// a wheel or rings]
@@ -254,7 +254,8 @@ fn long_version() -> String {
 impl Args {
     /// The image size: --size, or --width and --height (each defaulting to
     /// HD, or to a 1080-pixel square for a wheel or rings), with --dpi
-    /// overriding the preset's print resolution.
+    /// overriding the preset's print resolution. Only presets turn upright
+    /// for a vertical strip; sizes in pixels are used exactly.
     fn image_size(&self) -> Size {
         let (width, height) = if self.layout.is_round() {
             (ROUND_SIDE, ROUND_SIDE)
@@ -263,15 +264,18 @@ impl Args {
         } else {
             (Size::HD.width, Size::HD.height)
         };
-        let size = self.size.unwrap_or(Size {
-            width: self.width.unwrap_or(width),
-            height: self.height.unwrap_or(height),
-            dpi: None,
-        });
-        self.layout.upright(Size {
+        let size = self.size.map_or(
+            Size {
+                width: self.width.unwrap_or(width),
+                height: self.height.unwrap_or(height),
+                dpi: None,
+            },
+            |choice| choice.for_layout(self.layout),
+        );
+        Size {
             dpi: self.dpi.or(size.dpi),
             ..size
-        })
+        }
     }
 
     /// The layout, with the wheel's and sunburst's hole from --hole, the
@@ -931,7 +935,7 @@ mod tests {
         let upright = |args: &Args| (args.image_size().width, args.image_size().height);
         assert_eq!(upright(&args), (1080, 1920));
         assert_eq!(args.stripe_count(), 1920);
-        // Landscape sizes are turned upright, keeping their resolution.
+        // Landscape presets are turned upright, keeping their resolution.
         let a3 = vertical(&["--size", "a3"]).unwrap();
         assert_eq!(upright(&a3), (3508, 4961));
         assert_eq!(a3.image_size().dpi, Some(300));
@@ -943,6 +947,19 @@ mod tests {
         assert_eq!(
             upright(&vertical(&["--size", "600x600"]).unwrap()),
             (600, 600)
+        );
+        // Sizes in pixels are used exactly as given, even landscape ones.
+        assert_eq!(
+            upright(&vertical(&["--size", "1920x1080"]).unwrap()),
+            (1920, 1080)
+        );
+        assert_eq!(
+            upright(&vertical(&["--width", "2000"]).unwrap()),
+            (2000, 1920)
+        );
+        assert_eq!(
+            upright(&vertical(&["--width", "3000", "--height", "100"]).unwrap()),
+            (3000, 100)
         );
         assert_eq!(vertical(&["--stripes", "90"]).unwrap().stripe_count(), 90);
         for extra in [["--hole", "10"], ["--turns", "3"], ["--row-length", "5m"]] {

@@ -650,6 +650,80 @@ describe("the main window", () => {
     });
   });
 
+  it("takes a custom size, used exactly as typed, and refuses one too large", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000", "#0000ff"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    const shape = (): number => {
+      const { width, height } = canvas().getBoundingClientRect();
+      return Math.round((width / height) * 100) / 100;
+    };
+    const sizeMenu = page.getByRole("combobox", { name: "Size" });
+    const width = page.getByRole("spinbutton", { name: "Width" });
+    const height = page.getByRole("spinbutton", { name: "Height" });
+    await expect.element(width).not.toBeInTheDocument();
+
+    // Custom… starts from the size it replaces, as it was shown: upright for
+    // a vertical strip.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("strip-vertical");
+    await sizeMenu.selectOptions("custom");
+    await expect.element(width).toHaveValue(1080);
+    await expect.element(height).toHaveValue(1920);
+    await expect.poll(shape).toBe(0.56);
+    // The fields are as wide as the other controls.
+    const open = page.getByRole("button", { name: "Open video…" }).element();
+    for (const field of [width, height]) {
+      expect(field.element().getBoundingClientRect().width).toBe(
+        open.getBoundingClientRect().width,
+      );
+    }
+
+    // Typed sizes are kept as they are, even landscape for a vertical strip,
+    // and only redraw.
+    await width.fill("1920");
+    await height.fill("1080");
+    await expect.poll(shape).toBe(1.78);
+    await settle();
+    expect(backend.renders).toHaveLength(2);
+
+    // A bad side is marked on its own and stops saving.
+    await height.fill("0");
+    await expect.element(height).toHaveClass("invalid");
+    await expect.element(width).not.toHaveClass("invalid");
+    for (const name of SAVE_BUTTONS) {
+      await expect.element(page.getByRole("button", { name })).toBeDisabled();
+    }
+    await expect.element(page.getByText("at most 100 million pixels")).not.toBeInTheDocument();
+    // Too many pixels together marks both, and says why.
+    await width.fill("20000");
+    await height.fill("6000");
+    await expect.element(width).toHaveClass("invalid");
+    await expect.element(height).toHaveClass("invalid");
+    await expect.element(page.getByText("at most 100 million pixels")).toBeVisible();
+    await expect.element(page.getByRole("button", { name: "PNG" })).toBeDisabled();
+
+    await width.fill("1200");
+    await height.fill("300");
+    await expect.element(page.getByText("at most 100 million pixels")).not.toBeInTheDocument();
+    await expect.poll(shape).toBe(4);
+    await page.getByRole("button", { name: "PNG" }).click();
+    await expect.element(page.getByText(/^Saved film\.png/)).toBeVisible();
+    expect(backend.sent("save").at(-1)).toMatchObject({
+      request: { layout: "strip-vertical", size: "1200x300" },
+    });
+
+    // Back to a preset: the fields go, and the preset turns upright again.
+    await sizeMenu.selectOptions("hd");
+    await expect.element(width).not.toBeInTheDocument();
+    await expect.poll(shape).toBe(0.56);
+    // Choosing Custom… again fills it from that preset.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("strip");
+    await sizeMenu.selectOptions("a3");
+    await sizeMenu.selectOptions("custom");
+    await expect.element(width).toHaveValue(4961);
+    await expect.element(height).toHaveValue(3508);
+  });
+
   it("reports a save correctly when another video is chosen while it is saving", async () => {
     await openFilm();
     backend.latest.finish(["#ff0000", "#0000ff"]);

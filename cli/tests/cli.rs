@@ -1416,7 +1416,7 @@ fn skyline_png_and_svg_match_golden_files() {
 #[test]
 fn vertical_strip_png_and_svg_match_golden_files() {
     let Some(tools) = tools() else { return };
-    // A landscape size is turned upright: 6 wide, 20 tall, red, lime, blue
+    // A size in pixels is used as given: 6 wide, 20 tall, red, lime, blue
     // and white from the top, five rows each.
     let clip = four_colours(&tools);
     let (output, files) = tools.outputs(
@@ -1426,7 +1426,7 @@ fn vertical_strip_png_and_svg_match_golden_files() {
             "--layout",
             "strip-vertical",
             "--size",
-            "20x6",
+            "6x20",
             "--stripes",
             "4",
             "--crop",

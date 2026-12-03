@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use frameprint_core::barcode::{self, Barcode, CropMode, Method, Mode, Options};
 use frameprint_core::dominant;
-use frameprint_core::render::{Layout, MAX_HOLE, MAX_ROW_SECONDS, MAX_TURNS, Size};
+use frameprint_core::render::{Layout, MAX_HOLE, MAX_ROW_SECONDS, MAX_TURNS, Size, SizeChoice};
 use frameprint_core::trim::{TimePoint, Trim};
 use frameprint_core::video::Progress;
 use serde::{Deserialize, Serialize};
@@ -245,7 +245,8 @@ pub struct SaveRequest {
     /// How long a grid's row is, in seconds (ignored for the other
     /// layouts).
     pub row_seconds: u32,
-    /// Image size: `hd`, `4k`, `a3`, `a2` or `WIDTHxHEIGHT`.
+    /// Image size: `hd`, `4k`, `a3`, `a2` or `WIDTHxHEIGHT` (a custom size,
+    /// used exactly).
     pub size: String,
 }
 
@@ -260,8 +261,8 @@ pub struct SaveResult {
 }
 
 impl SaveRequest {
-    /// The layout and size to draw (a vertical strip turns a landscape size
-    /// upright).
+    /// The layout and size to draw (a vertical strip turns a landscape preset
+    /// upright; a custom size is used exactly).
     ///
     /// # Errors
     ///
@@ -303,7 +304,8 @@ impl SaveRequest {
             LayoutChoice::Waveform => Layout::Skyline { mirrored: true },
             LayoutChoice::Sunburst => Layout::Sunburst { hole: self.hole },
         };
-        Ok((layout, layout.upright(self.size.parse()?)))
+        let size: SizeChoice = self.size.parse()?;
+        Ok((layout, size.for_layout(layout)))
     }
 }
 
@@ -492,6 +494,11 @@ mod tests {
             json!({"path": "a.png", "layout": "strip-vertical", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "3000x3000"}),
         );
         assert_eq!(square.style().unwrap().1.width, 3000);
+        // A custom landscape size stays landscape.
+        let custom = save(
+            json!({"path": "a.png", "layout": "strip-vertical", "hole": 0, "turns": 5, "rowSeconds": 300, "size": "1920x1080"}),
+        );
+        assert_eq!(custom.style().unwrap().1, Size::HD);
     }
 
     #[test]

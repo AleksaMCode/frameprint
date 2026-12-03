@@ -142,9 +142,11 @@ impl Layout {
         )
     }
 
-    /// `size` as this layout draws it: a vertical strip turns a landscape
-    /// size upright (1920 × 1080 becomes 1080 × 1920, keeping its print
-    /// resolution); other layouts and sizes are unchanged.
+    /// `size` turned upright for this layout: a vertical strip turns a
+    /// landscape size upright (1920 × 1080 becomes 1080 × 1920, keeping its
+    /// print resolution); other layouts and sizes are unchanged. Only for
+    /// presets: a size typed as `WIDTHxHEIGHT` is used as given (see
+    /// [`SizeChoice::for_layout`]).
     #[must_use]
     pub const fn upright(self, size: Size) -> Size {
         if matches!(self, Self::VerticalStrip) && size.width > size.height {
@@ -250,6 +252,17 @@ impl Size {
             dpi: Some(300),
         }
     }
+
+    /// The preset named `name` (`hd`, `4k`, `a3`, `a2`, any case), if any.
+    pub fn preset(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "hd" => Some(Self::HD),
+            "4k" => Some(Self::UHD_4K),
+            "a3" => Some(Self::A3),
+            "a2" => Some(Self::A2),
+            _ => None,
+        }
+    }
 }
 
 impl Default for Size {
@@ -264,12 +277,8 @@ impl FromStr for Size {
     /// Parses a preset (`hd`, `4k`, `a3`, `a2`, any case) or `WIDTHxHEIGHT`.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.trim();
-        match text.to_ascii_lowercase().as_str() {
-            "hd" => return Ok(Self::HD),
-            "4k" => return Ok(Self::UHD_4K),
-            "a3" => return Ok(Self::A3),
-            "a2" => return Ok(Self::A2),
-            _ => {}
+        if let Some(preset) = Self::preset(text) {
+            return Ok(preset);
         }
         let invalid = || format!("expected hd, 4k, a3, a2 or WIDTHxHEIGHT, got {text:?}");
         let (width, height) = text.split_once(['x', 'X', '×']).ok_or_else(invalid)?;
@@ -286,6 +295,42 @@ impl fmt::Display for Size {
             write!(f, " at {dpi} DPI")?;
         }
         Ok(())
+    }
+}
+
+/// A size as it was asked for: a preset by name (`hd`, `4k`, `a3`, `a2`) or
+/// typed as `WIDTHxHEIGHT`. A typed size is used exactly; a preset may be
+/// turned upright for the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeChoice {
+    /// The size.
+    pub size: Size,
+    /// True when it was a preset's name.
+    pub preset: bool,
+}
+
+impl SizeChoice {
+    /// The size to draw `layout` at: a preset turned upright for a vertical
+    /// strip (see [`Layout::upright`]), a typed size exactly as given.
+    #[must_use]
+    pub const fn for_layout(self, layout: Layout) -> Size {
+        if self.preset {
+            layout.upright(self.size)
+        } else {
+            self.size
+        }
+    }
+}
+
+impl FromStr for SizeChoice {
+    type Err = String;
+
+    /// Parses as [`Size`] does, remembering whether it was a preset.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self {
+            size: text.parse()?,
+            preset: Size::preset(text).is_some(),
+        })
     }
 }
 
@@ -727,6 +772,21 @@ mod tests {
         let tall = "600x900".parse().unwrap();
         assert_eq!(Layout::VerticalStrip.upright(tall), tall);
         assert_eq!(Layout::Strip.upright(Size::HD), Size::HD);
+        // Presets turn upright; typed sizes are used exactly, even one the
+        // same as a preset.
+        let choice = |text: &str| text.parse::<SizeChoice>().unwrap();
+        assert_eq!(
+            choice("hd").for_layout(Layout::VerticalStrip),
+            Layout::VerticalStrip.upright(Size::HD)
+        );
+        assert_eq!(choice("A2").for_layout(Layout::VerticalStrip).width, 4961);
+        assert_eq!(
+            choice("1920x1080").for_layout(Layout::VerticalStrip),
+            Size::HD
+        );
+        assert_eq!(choice("hd").for_layout(Layout::Strip), Size::HD);
+        assert!(choice("hd").preset && !choice("10x10").preset);
+        assert!("big".parse::<SizeChoice>().is_err());
         assert_eq!(
             "Strip-Vertical".parse::<Layout>(),
             Ok(Layout::VerticalStrip)
@@ -1018,6 +1078,8 @@ mod tests {
             );
         }
         assert_eq!(Size::HD.to_string(), "1920x1080");
+        assert_eq!(Size::preset(" 4K"), Some(Size::UHD_4K));
+        assert_eq!(Size::preset("1920x1080"), None);
         assert_eq!(Size::A3.to_string(), "4961x3508 at 300 DPI");
     }
 

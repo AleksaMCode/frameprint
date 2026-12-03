@@ -228,6 +228,13 @@ input.invalid {
   border-color: var(--error);
 }
 
+/* Under the custom size's fields, when together they are too large. */
+.size-note {
+  margin: -6px 0 0;
+  color: var(--error);
+  font-size: 12px;
+}
+
 button {
   cursor: pointer;
 }
