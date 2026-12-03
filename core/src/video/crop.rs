@@ -8,8 +8,10 @@
 //!    keyframes are decoded: an exact seek otherwise decodes every frame
 //!    back to the previous keyframe, and the picture area is just as visible
 //!    in a keyframe. For a trimmed video the points are spread over the part
-//!    used instead, and keyframes from outside it are ignored, so framing
-//!    the barcode never shows cannot stop its bars from being cropped.
+//!    used instead, and frames from outside it are ignored, so framing the
+//!    barcode never shows cannot stop its bars from being cropped. A sample
+//!    no keyframe reaches (in a part with no keyframe of its own) decodes a
+//!    few ordinary frames from its start instead.
 //! 2. In each frame, a row is picture if its average brightness is above a
 //!    small threshold; columns are then measured within those rows. That
 //!    gives the frame's picture box. All-black frames give nothing.
@@ -262,6 +264,11 @@ fn scale_axis(start: u32, length: u32, reduced: u32, full: u32) -> (u32, u32) {
 
 /// Decodes one sample and returns the union of its frames' picture boxes,
 /// using only frames from `span_ms` when given.
+///
+/// Keyframes are decoded first. When none reaches the sample (a part of the
+/// video with no keyframe of its own, whose keyframe before it is dropped
+/// as outside the part), the sample decodes ordinary frames from its start
+/// instead, still only from the part and still only a few.
 fn sample(
     ffmpeg: &Path,
     input: &Path,
@@ -271,7 +278,7 @@ fn sample(
 ) -> Result<Option<Crop>, Error> {
     let factor = reduction(info.width, info.height);
     let reduced = ((info.width / factor).max(1), (info.height / factor).max(1));
-    let request = FrameRequest {
+    let request = |keyframes_only: Option<u64>| FrameRequest {
         input: input.to_path_buf(),
         width: reduced.0,
         height: reduced.1,
@@ -279,16 +286,42 @@ fn sample(
         crop: None,
         start_ms: Some(start_ms),
         frame_limit: Some(FRAMES_PER_SAMPLE),
-        keyframes_only: Some(info.duration_ms()),
+        keyframes_only,
         within_ms: span_ms,
     };
+    let found = match picture_in(ffmpeg, &request(Some(info.duration_ms())))? {
+        Decoded::Frames(found) => found,
+        Decoded::Nothing => match picture_in(ffmpeg, &request(None))? {
+            Decoded::Frames(found) => found,
+            Decoded::Nothing => None,
+        },
+    };
+    Ok(found.map(|crop| scale_up(crop, reduced, (info.width, info.height))))
+}
+
+/// What decoding a sample gave.
+enum Decoded {
+    /// No frames at all.
+    Nothing,
+    /// Frames, with the union of their picture boxes (`None` if all black).
+    Frames(Option<Crop>),
+}
+
+/// The frames `request` gives, and their picture.
+fn picture_in(ffmpeg: &Path, request: &FrameRequest) -> Result<Decoded, Error> {
+    let mut frames = 0_u32;
     let mut found: Option<Crop> = None;
-    for frame in read_frames(ffmpeg, &request)? {
+    for frame in read_frames(ffmpeg, request)? {
+        frames += 1;
         if let Some(picture) = content_box(&frame?) {
             found = Some(found.map_or(picture, |so_far| so_far.union(picture)));
         }
     }
-    Ok(found.map(|crop| scale_up(crop, reduced, (info.width, info.height))))
+    Ok(if frames == 0 {
+        Decoded::Nothing
+    } else {
+        Decoded::Frames(found)
+    })
 }
 
 /// Times (in milliseconds from the video's start) at which to sample the

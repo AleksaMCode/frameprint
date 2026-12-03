@@ -882,6 +882,46 @@ fn bars_are_found_in_the_trimmed_part_only() {
 }
 
 #[test]
+fn bars_are_found_in_a_trimmed_part_without_a_keyframe() {
+    let Some(tools) = tools() else { return };
+    // Letterboxed to 64×24 throughout, with its only keyframe at 0: the part
+    // from 0.5 s to 1.5 s holds none, so detection must look at ordinary
+    // frames there.
+    let clip = tools.make_clip(
+        "one-keyframe.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=64x24:r=24:d=4,pad=64:36:0:6",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "2",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+        ],
+    );
+    for quick in [&[][..], &["--quick"]] {
+        let mut args = vec!["--stripes", "2", "--start", "0.5s", "--end", "1.5s"];
+        args.extend(quick);
+        let (_, files) = tools.outputs(&clip, &["trimmed.json"], &args);
+        let json: serde_json::Value = serde_json::from_slice(&files[0]).unwrap();
+        assert_eq!(
+            json["crop"],
+            serde_json::json!({"width": 64_u32, "height": 24_u32, "x": 0_u32, "y": 6_u32}),
+            "quick: {quick:?}"
+        );
+        for stripe in json["stripes"].as_array().unwrap() {
+            let colour = stripe["colour"].as_str().unwrap();
+            assert!(colour > "#f0f0f0", "{colour}, quick: {quick:?}");
+        }
+    }
+}
+
+#[test]
 fn a_trim_that_leaves_nothing_is_an_error() {
     let Some(tools) = tools() else { return };
     let clip = four_colours(&tools);
