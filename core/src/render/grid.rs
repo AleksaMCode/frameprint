@@ -22,6 +22,8 @@ pub const GAP: f64 = 0.1;
 pub struct Grid {
     /// Width of a row.
     pub width: f64,
+    /// Height of the canvas: the last row's bottom.
+    pub height: f64,
     /// The distance from the top of one row to the top of the next.
     pub pitch: f64,
     /// Number of rows, the last one possibly partly filled.
@@ -53,6 +55,7 @@ impl Grid {
         let rows = film_rows.ceil().max(1.0_f64) as u32;
         Self {
             width: f64::from(width),
+            height: f64::from(height),
             pitch: f64::from(height) / (f64::from(rows) - GAP),
             rows,
             film_rows,
@@ -62,7 +65,10 @@ impl Grid {
     /// Where the point (`x`, `y`) is in the film, as a share from 0 to 1,
     /// or `None` off the rows (in a gap, outside the canvas or past the end).
     pub fn share_at(&self, x: f64, y: f64) -> Option<f64> {
-        if x < 0.0_f64 || x >= self.width || y < 0.0_f64 {
+        // Off the canvas, its right and bottom edges included. The last
+        // row's bottom is the bottom edge, which the row check below alone
+        // would let through.
+        if x < 0.0_f64 || x >= self.width || y < 0.0_f64 || y >= self.height {
             return None;
         }
         let position = y / self.pitch;
@@ -300,6 +306,23 @@ mod tests {
         assert_eq!(g.share_at(5.0, -0.1), None);
         assert_eq!(g.share_at(5.0, 80.0), None);
         assert_eq!(g.stripe_at(50.0, 25.0, 7), Some(3));
+    }
+
+    #[test]
+    fn the_canvas_ends_at_its_bottom_edge_as_at_its_right() {
+        // One row filling 100 × 90: its bottom is the canvas's, at 0.9 of a
+        // pitch of 100, so the row check alone would let y = 90 through.
+        let g = Grid::new(100, 90, 1, 1_000);
+        assert!(close(g.share_at(50.0, 89.5).unwrap(), 0.5));
+        assert_eq!(g.share_at(50.0, 90.0), None);
+        assert_eq!(g.share_at(50.0, 90.5), None);
+        assert_eq!(g.stripe_at(50.0, 90.0, 2), None);
+        // As x = 100 is off it on the right.
+        assert_eq!(g.share_at(100.0, 45.0), None);
+        // Several rows: the last one's bottom is the canvas's too.
+        let g = Grid::new(100, 78, 1, 3_500);
+        assert!(g.share_at(10.0, 77.9).is_some());
+        assert_eq!(g.share_at(10.0, 78.0), None);
     }
 
     #[test]
