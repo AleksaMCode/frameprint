@@ -1,5 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { parseHex, ringDiscs, runs, stripeForColumn, wheelPieces, type Piece } from "./draw";
+import {
+  bandPieces,
+  parseHex,
+  ringDiscs,
+  runs,
+  stripeForColumn,
+  turnOfShare,
+  wheelPieces,
+  type Piece,
+} from "./draw";
 
 const RED = "#ff0000";
 const GREEN = "#00ff00";
@@ -112,6 +121,40 @@ describe("ringDiscs", () => {
         );
       }
     }
+  });
+});
+
+describe("bandPieces", () => {
+  it("matches the SVG pieces for a known spiral", () => {
+    expect(bandPieces([RED, GREEN, GREEN, BLUE])).toEqual([
+      { start: 0, end: 0.5, colour: RED },
+      { start: 0.25, end: 0.875, colour: GREEN },
+      { start: 0.75, end: 1, colour: BLUE },
+    ]);
+    expect(bandPieces([RED, RED])).toEqual([{ start: 0, end: 1, colour: RED }]);
+  });
+
+  it("shows every stripe exactly over its own length of band", () => {
+    for (const colours of sequences) {
+      const pieces = bandPieces(colours);
+      const samples = colours.length * 40;
+      for (let j = 0; j < samples; j += 1) {
+        const share = (j + 0.5) / samples;
+        const seen = pieces.toReversed().find(({ start, end }) => start < share && share < end);
+        expect(seen?.colour, `${colours.join()} at ${share}`).toBe(
+          colours[Math.floor((j * colours.length) / samples)],
+        );
+      }
+    }
+  });
+});
+
+describe("turnOfShare", () => {
+  it("undoes the band's length up to a turn, t × (t + 1)", () => {
+    expect(turnOfShare(0, 4)).toBe(0);
+    expect(turnOfShare(1, 4)).toBeCloseTo(4, 12);
+    expect(turnOfShare(0.1, 4)).toBeCloseTo(1, 12);
+    expect(turnOfShare(0.5, 2)).toBeCloseTo((Math.sqrt(13) - 1) / 2, 12);
   });
 });
 

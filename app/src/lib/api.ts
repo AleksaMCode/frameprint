@@ -36,6 +36,7 @@ export interface SaveRequest {
   path: string;
   layout: Layout;
   hole: number;
+  turns: number;
   size: string;
 }
 

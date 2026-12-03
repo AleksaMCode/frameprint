@@ -1,6 +1,7 @@
 //! Drawing barcodes as images and writing files.
 
 mod rings;
+mod spiral;
 mod wheel;
 
 use std::fmt;
@@ -12,6 +13,7 @@ use crate::colour::Srgb8;
 use crate::metadata::{Metadata, XMP_KEYWORD};
 
 pub use rings::{ring_order, rings};
+pub use spiral::{DEFAULT_TURNS, MAX_TURNS, Spiral, spiral};
 pub use wheel::{Geometry, MAX_HOLE, wheel};
 
 /// Largest accepted image side, in pixels (A2 at 300 DPI is 7016).
@@ -76,11 +78,17 @@ pub enum Layout {
         /// Time runs from the rim in to the centre.
         inward: bool,
     },
+    /// The strip coiled into a spiral, from the middle at 12 o'clock
+    /// clockwise outward.
+    Spiral {
+        /// How many times the band goes round (1 to [`MAX_TURNS`]).
+        turns: u8,
+    },
 }
 
 impl Layout {
-    /// True for the layouts drawn in a circle (a wheel or rings), which
-    /// default to a square image.
+    /// True for the layouts drawn in a circle (a wheel, rings or a spiral),
+    /// which default to a square image.
     pub const fn is_round(self) -> bool {
         !matches!(self, Self::Strip)
     }
@@ -90,15 +98,19 @@ impl FromStr for Layout {
     type Err = String;
 
     /// Parses `strip`, `wheel` (without a hole), `rings` (from the centre
-    /// outward) or `rings-in` (from the rim inward), in any case.
+    /// outward), `rings-in` (from the rim inward) or `spiral` (of
+    /// [`DEFAULT_TURNS`] turns), in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
             "wheel" => Ok(Self::Wheel { hole: 0 }),
             "rings" => Ok(Self::Rings { inward: false }),
             "rings-in" => Ok(Self::Rings { inward: true }),
+            "spiral" => Ok(Self::Spiral {
+                turns: DEFAULT_TURNS,
+            }),
             _ => Err(format!(
-                "expected strip, wheel, rings or rings-in, got {text:?}"
+                "expected strip, wheel, rings, rings-in or spiral, got {text:?}"
             )),
         }
     }
@@ -111,6 +123,7 @@ impl fmt::Display for Layout {
             Self::Wheel { .. } => f.write_str("wheel"),
             Self::Rings { inward: false } => f.write_str("rings"),
             Self::Rings { inward: true } => f.write_str("rings-in"),
+            Self::Spiral { .. } => f.write_str("spiral"),
         }
     }
 }
@@ -471,6 +484,7 @@ pub fn draw(colours: &[Srgb8], layout: Layout, width: u32, height: u32) -> Resul
         Layout::Strip => strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
         Layout::Rings { inward } => rings(colours, width, height, inward),
+        Layout::Spiral { turns } => spiral(colours, width, height, turns),
     }
 }
 
@@ -590,11 +604,14 @@ mod tests {
             "rings-In".parse::<Layout>(),
             Ok(Layout::Rings { inward: true })
         );
-        let err = "spiral".parse::<Layout>().unwrap_err();
+        assert_eq!("Spiral".parse::<Layout>(), Ok(Layout::Spiral { turns: 5 }));
+        let err = "grid".parse::<Layout>().unwrap_err();
         assert_eq!(
             err,
-            "expected strip, wheel, rings or rings-in, got \"spiral\""
+            "expected strip, wheel, rings, rings-in or spiral, got \"grid\""
         );
+        assert_eq!(Layout::Spiral { turns: 9 }.to_string(), "spiral");
+        assert!(Layout::Spiral { turns: 9 }.is_round());
         assert_eq!(Layout::Strip.to_string(), "strip");
         assert_eq!(Layout::Wheel { hole: 30 }.to_string(), "wheel");
         assert_eq!(Layout::Rings { inward: false }.to_string(), "rings");
@@ -605,6 +622,7 @@ mod tests {
             Layout::Wheel { hole: 0 },
             Layout::Rings { inward: false },
             Layout::Rings { inward: true },
+            Layout::Spiral { turns: 5 },
         ] {
             assert_eq!(layout.to_string().parse::<Layout>(), Ok(layout));
         }
@@ -629,6 +647,10 @@ mod tests {
         assert_eq!(
             draw(&colours, Layout::Rings { inward: true }, 9, 9).unwrap(),
             rings(&colours, 9, 9, true).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, Layout::Spiral { turns: 2 }, 30, 30).unwrap(),
+            spiral(&colours, 30, 30, 2).unwrap()
         );
         assert!(rings_image.has_alpha());
     }

@@ -2,7 +2,8 @@
 // strip column x shows stripe floor(x × n / width); wheel slice i covers
 // i / n to (i + 1) / n of a turn, clockwise from 12 o'clock; ring i covers
 // i / n to (i + 1) / n of the radius, from the centre outward (or, for
-// rings-in, from the rim inward).
+// rings-in, from the rim inward); a spiral's stripes each cover the same
+// length of its band, which coils clockwise outward from 12 o'clock.
 
 /** A run of equal neighbouring stripes. */
 export interface Run {
@@ -18,7 +19,21 @@ export interface Piece {
   colour: string;
 }
 
-export type Layout = "strip" | "wheel" | "rings" | "rings-in";
+export type Layout = "strip" | "wheel" | "rings" | "rings-in" | "spiral";
+
+/** The settings that only some layouts use. */
+export interface Shape {
+  /** The wheel's hole, as a percentage of its diameter. */
+  hole: number;
+  /** How many times the spiral goes round. */
+  turns: number;
+}
+
+/** The gap between a spiral's coils, as a fraction of the distance between them. */
+export const SPIRAL_GAP = 0.1;
+
+/** Points per turn along a spiral's edges, plenty for a preview. */
+const SPIRAL_STEPS_PER_TURN = 360;
 
 /** Equal neighbouring colours merged into runs. */
 export function runs(colours: readonly string[]): Run[] {
@@ -75,6 +90,34 @@ export function ringDiscs(colours: readonly string[]): { radius: number; colour:
   return runs(colours)
     .reverse()
     .map((run) => ({ radius: (run.first + run.length) / n, colour: run.colour }));
+}
+
+/**
+ * The pieces of a spiral's band to paint, in order, with `start` and `end`
+ * as shares of its length. Each run reaches on under half of the next run,
+ * which is painted later and starts exactly at the border, as in a wheel;
+ * the last run ends at the band's end.
+ */
+export function bandPieces(colours: readonly string[]): Piece[] {
+  const all = runs(colours);
+  const n = colours.length;
+  return all.map((run, index) => {
+    const next = all[index + 1];
+    return {
+      start: run.first / n,
+      end: (run.first + run.length) / n + (next === undefined ? 0 : next.length / n / 2),
+      colour: run.colour,
+    };
+  });
+}
+
+/**
+ * How far along a band of `turns` turns, in turns, `share` of its length
+ * lies: the band's length up to turn t grows as t × (t + 1).
+ */
+export function turnOfShare(share: number, turns: number): number {
+  const total = turns * (turns + 1);
+  return (Math.sqrt(1 + 4 * share * total) - 1) / 2;
 }
 
 /** Converts `#rrggbb` to RGB bytes. */
@@ -150,16 +193,56 @@ export function drawRings(context: CanvasRenderingContext2D, colours: readonly s
   }
 }
 
+/**
+ * Draws `colours` as a spiral of `turns` turns centred on the canvas, as
+ * large as fits, from the middle at 12 o'clock clockwise outward, with a
+ * gap between coils. The rest stays transparent.
+ */
+export function drawSpiral(
+  context: CanvasRenderingContext2D,
+  colours: readonly string[],
+  turns: number,
+): void {
+  const { width, height } = context.canvas;
+  context.clearRect(0, 0, width, height);
+  const pitch = Math.min(width, height) / 2 / (turns + 1);
+  const point = (turn: number, across: number): [number, number] => {
+    const radius = pitch * (turn + SPIRAL_GAP / 2 + across * (1 - SPIRAL_GAP));
+    const angle = turn * 2 * Math.PI;
+    return [width / 2 + radius * Math.sin(angle), height / 2 - radius * Math.cos(angle)];
+  };
+  for (const piece of bandPieces(colours)) {
+    const start = turnOfShare(piece.start, turns);
+    const end = turnOfShare(piece.end, turns);
+    const steps = Math.max(1, Math.ceil((end - start) * SPIRAL_STEPS_PER_TURN));
+    const at = (step: number): number => start + ((end - start) * step) / steps;
+    context.beginPath();
+    context.moveTo(...point(start, 1));
+    for (let step = 1; step <= steps; step += 1) {
+      context.lineTo(...point(at(step), 1));
+    }
+    for (let step = steps; step >= 0; step -= 1) {
+      context.lineTo(...point(at(step), 0));
+    }
+    context.closePath();
+    context.fillStyle = piece.colour;
+    context.fill();
+  }
+}
+
 /** Draws `colours` in `layout`. */
 export function draw(
   context: CanvasRenderingContext2D,
   colours: readonly string[],
   layout: Layout,
-  hole: number,
+  shape: Shape,
 ): void {
   switch (layout) {
     case "wheel":
-      drawWheel(context, colours, hole);
+      drawWheel(context, colours, shape.hole);
+      break;
+    case "spiral":
+      drawSpiral(context, colours, shape.turns);
       break;
     case "rings":
       drawRings(context, colours);

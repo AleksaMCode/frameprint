@@ -192,6 +192,7 @@ fn quick_then_full_render_and_save() {
             path: png.clone(),
             layout: LayoutChoice::Strip,
             hole: 0,
+            turns: 5,
             size: "8x2".into(),
         })
     };
@@ -288,6 +289,7 @@ fn a_newer_render_or_a_cancel_stops_the_running_one() {
                 path: json.clone(),
                 layout: LayoutChoice::Strip,
                 hole: 0,
+                turns: 5,
                 size: "hd".into(),
             })
             .unwrap();
@@ -316,6 +318,7 @@ fn a_render_stopped_before_its_work_starts_is_never_kept() {
             path: dir.path().join(name),
             layout: LayoutChoice::Strip,
             hole: 0,
+            turns: 5,
             size: "hd".into(),
         })
     };

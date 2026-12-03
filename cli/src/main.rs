@@ -35,14 +35,22 @@ struct Args {
     /// How the stripes are arranged: side by side (strip), as slices of a
     /// circle, clockwise from 12 o'clock (wheel), or as rings of equal width
     /// like a tree's, from the centre outward (rings) or from the edge inward
-    /// (rings-in).
-    #[arg(long, default_value_t = Layout::Strip, value_name = "strip|wheel|rings|rings-in")]
+    /// (rings-in), or coiled from the middle outward (spiral).
+    #[arg(
+        long,
+        default_value_t = Layout::Strip,
+        value_name = "strip|wheel|rings|rings-in|spiral"
+    )]
     layout: Layout,
 
     /// Size of the hole in the middle of a wheel, as a percentage of its
     /// diameter [default: 0]
     #[arg(long, value_name = "0-90", value_parser = clap::value_parser!(u8).range(0..=i64::from(render::MAX_HOLE)))]
     hole: Option<u8>,
+
+    /// How many times a spiral goes round [default: 5]
+    #[arg(long, value_name = "1-50", value_parser = clap::value_parser!(u8).range(1..=i64::from(render::MAX_TURNS)))]
+    turns: Option<u8>,
 
     #[arg(
         long,
@@ -177,6 +185,12 @@ fn parse_args(
             "--hole only applies to --layout wheel",
         ));
     }
+    if parsed.turns.is_some() && !matches!(parsed.layout, Layout::Spiral { .. }) {
+        return Err(Args::command().error(
+            ErrorKind::ArgumentConflict,
+            "--turns only applies to --layout spiral",
+        ));
+    }
     let size = parsed.image_size();
     render::check_size(size.width, size.height)
         .map_err(|err| Args::command().error(ErrorKind::ValueValidation, err))?;
@@ -225,11 +239,15 @@ impl Args {
         }
     }
 
-    /// The layout, with the wheel's hole from --hole.
+    /// The layout, with the wheel's hole from --hole and the spiral's turns
+    /// from --turns.
     fn layout(&self) -> Layout {
         match self.layout {
             Layout::Wheel { .. } => Layout::Wheel {
                 hole: self.hole.unwrap_or(0),
+            },
+            Layout::Spiral { .. } => Layout::Spiral {
+                turns: self.turns.unwrap_or(render::DEFAULT_TURNS),
             },
             layout => layout,
         }
@@ -701,8 +719,41 @@ mod tests {
             err.to_string().contains("only applies to --layout wheel"),
             "{err}"
         );
-        let err = parse(&["film.mkv", "-o", "out.png", "--layout", "spiral"]).unwrap_err();
+        let err = parse(&["film.mkv", "-o", "out.png", "--layout", "grid"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ValueValidation);
+    }
+
+    #[test]
+    fn spirals_default_to_a_square_of_five_turns() {
+        let spiral = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", "spiral"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = spiral(&[]).unwrap();
+        assert_eq!(args.layout(), Layout::Spiral { turns: 5 });
+        assert_eq!(
+            (args.image_size().width, args.image_size().height),
+            (1080, 1080)
+        );
+        assert_eq!(args.stripe_count(), 1080);
+        assert_eq!(
+            spiral(&["--turns", "12"]).unwrap().layout(),
+            Layout::Spiral { turns: 12 }
+        );
+        for bad in ["0", "51"] {
+            assert_eq!(
+                spiral(&["--turns", bad]).unwrap_err().kind(),
+                ErrorKind::ValueValidation,
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            spiral(&["--hole", "10"]).unwrap_err().kind(),
+            ErrorKind::ArgumentConflict
+        );
+        let err = parse(&["film.mkv", "-o", "out.png", "--turns", "3"]).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
     }
 
     #[test]
@@ -738,7 +789,12 @@ mod tests {
             parse(&inward).unwrap_err().kind(),
             ErrorKind::ArgumentConflict
         );
-        // Rings have no hole.
+        // Rings have no hole and no turns.
+        let err = rings(&["--turns", "3"]).unwrap_err();
+        assert!(
+            err.to_string().contains("only applies to --layout spiral"),
+            "{err}"
+        );
         let err = rings(&["--hole", "20"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
         assert!(
@@ -878,6 +934,7 @@ mod tests {
             output: vec![dir.path().join("out.png")],
             layout: Layout::Strip,
             hole: None,
+            turns: None,
             size: None,
             width: Some(8),
             height: Some(2),

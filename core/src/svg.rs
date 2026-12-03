@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, escape};
-use crate::render::{Error, Geometry, Layout, Size, check_size, ring_order};
+use crate::render::{Error, Geometry, Layout, Size, Spiral, check_size, ring_order};
 
 /// Draws the stripes in `layout` as an SVG document of `size`. With a print
 /// resolution the document's size is given in millimetres, otherwise in
@@ -32,6 +32,7 @@ pub fn draw(colours: &[Srgb8], layout: Layout, size: Size) -> Result<String, Err
         Layout::Strip => strip(colours, size),
         Layout::Wheel { hole } => wheel(colours, size, hole),
         Layout::Rings { inward } => rings(&ring_order(colours, inward), size),
+        Layout::Spiral { turns } => spiral(colours, size, turns),
     })
 }
 
@@ -167,6 +168,81 @@ fn rings(colours: &[Srgb8], size: Size) -> String {
     }
     svg.push_str("</svg>\n");
     svg
+}
+
+/// Points per turn along a spiral's edges: close enough that the straight
+/// lines between them stay within a few hundredths of a pixel of the curve
+/// on an A2 print.
+const SPIRAL_STEPS_PER_TURN: f64 = 720.0;
+
+/// A spiral of `turns` turns: stripe `i` of `n` covers the band from share
+/// `i / n` to `(i + 1) / n` of its length, as in the PNG.
+///
+/// As in a wheel, each run of equal colours reaches forward under half of
+/// the next, which is drawn after it and starts exactly at the border, so
+/// every border is anti-aliased over solid colour (see [`band_pieces`]).
+fn spiral(colours: &[Srgb8], size: Size, turns: u8) -> String {
+    let spiral = Spiral::new(size.width, size.height, turns);
+    let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
+    for (start, end, colour) in band_pieces(colours) {
+        let _ = writeln!(
+            svg,
+            "<path d=\"{}\" fill=\"{colour}\"/>",
+            band_path(
+                &spiral,
+                spiral.turn_of_share(start),
+                spiral.turn_of_share(end)
+            )
+        );
+    }
+    svg.push_str(
+        "</svg>
+",
+    );
+    svg
+}
+
+/// The pieces of a band to draw, in order, as (start, end, colour) with
+/// start and end as shares of its length: each run of equal colours reaches
+/// on under half of the next run, the last one ends at the end.
+fn band_pieces(colours: &[Srgb8]) -> Vec<(f64, f64, Srgb8)> {
+    let runs = runs(colours);
+    let count = count_f64(colours.len());
+    let share = |stripe: usize| count_f64(stripe) / count;
+    runs.iter()
+        .enumerate()
+        .map(|(index, &(first, length, colour))| {
+            let reach = runs
+                .get(index + 1)
+                .map_or(0.0_f64, |&(_, next, _)| share(next) / 2.0_f64);
+            (share(first), share(first + length) + reach, colour)
+        })
+        .collect()
+}
+
+/// The outline of the band from turn `start` to turn `end`: along its outer
+/// edge, then back along its inner edge.
+fn band_path(spiral: &Spiral, start: f64, end: f64) -> String {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a positive number of steps, at most a few tens of thousands"
+    )]
+    let steps = ((end - start) * SPIRAL_STEPS_PER_TURN).ceil().max(1.0_f64) as u32;
+    let turn = |step: u32| start + (end - start) * f64::from(step) / f64::from(steps);
+    let at = |turn: f64, across: f64| {
+        let (x, y) = spiral.point(turn, across);
+        format!("{} {}", num(x), num(y))
+    };
+    let mut path = format!("M{}", at(start, 1.0_f64));
+    for step in 1..=steps {
+        let _ = write!(path, " L{}", at(turn(step), 1.0_f64));
+    }
+    for step in (0..=steps).rev() {
+        let _ = write!(path, " L{}", at(turn(step), 0.0_f64));
+    }
+    path.push('Z');
+    path
 }
 
 /// The slices to draw, in order, as (start, end, colour) with start and end
@@ -553,6 +629,58 @@ mod tests {
     }
 
     #[test]
+    fn a_spiral_band_reaches_under_the_next_piece() {
+        // Shares: red 0–0.25, green 0.25–0.75, blue 0.75–1.
+        assert_eq!(
+            band_pieces(&[RED, GREEN, GREEN, BLUE]),
+            [(0.0, 0.5, RED), (0.25, 0.875, GREEN), (0.75, 1.0, BLUE)]
+        );
+        assert_eq!(band_pieces(&[RED, RED]), [(0.0, 1.0, RED)]);
+    }
+
+    #[test]
+    fn every_stripe_is_visible_exactly_over_its_own_length_of_band() {
+        for colours in sequences() {
+            let pieces = band_pieces(&colours);
+            let n = colours.len();
+            let samples = n * 40;
+            for j in 0..samples {
+                let share = (count_f64(j) + 0.5) / count_f64(samples);
+                let seen = pieces
+                    .iter()
+                    .rev()
+                    .find(|&&(start, end, _)| start < share && share < end)
+                    .map(|&(_, _, colour)| colour);
+                assert_eq!(
+                    seen,
+                    Some(colours[j * n / samples]),
+                    "{colours:?} at {share}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_spiral_is_a_path_per_run_along_the_band() {
+        let svg = draw(&[RED, BLUE], Layout::Spiral { turns: 4 }, screen(100, 100)).unwrap();
+        let paths: Vec<&str> = svg.lines().filter(|l| l.starts_with("<path ")).collect();
+        assert_eq!(paths.len(), 2, "{svg}");
+        assert!(paths[0].ends_with("fill=\"#ff0000\"/>"), "{}", paths[0]);
+        assert!(paths[1].ends_with("fill=\"#0000ff\"/>"), "{}", paths[1]);
+        // Pitch 10: red starts at 12 o'clock on its outer edge (radius 9.5)
+        // and returns along its inner edge to its start (radius 0.5).
+        assert!(paths[0].starts_with("<path d=\"M50 40.5 L"), "{}", paths[0]);
+        assert!(paths[0].contains(" L50 49.5Z\""), "{}", paths[0]);
+        // Blue ends at the band's end, 12 o'clock after four turns, at
+        // radii 49.5 (outer) and 40.5 (inner).
+        assert!(paths[1].contains(" L50 0.5 L"), "{}", paths[1]);
+        // Within a step, so the drawing stays close to the curve.
+        let points = paths[1].matches(" L").count();
+        let turns = 4.0 - Spiral::new(100, 100, 4).turn_of_share(0.5);
+        assert!(f64::from(u32::try_from(points).unwrap()) > turns * 2.0 * SPIRAL_STEPS_PER_TURN);
+    }
+
+    #[test]
     fn invalid_input_is_refused() {
         assert!(matches!(
             draw(&[], Layout::Strip, screen(4, 4)),
@@ -575,6 +703,7 @@ mod tests {
             Layout::Wheel { hole: 0 },
             Layout::Rings { inward: false },
             Layout::Rings { inward: true },
+            Layout::Spiral { turns: 5 },
         ] {
             let err = draw(&[RED], layout, size).unwrap_err();
             assert!(matches!(err, Error::InvalidDpi(0)), "{err:?}");

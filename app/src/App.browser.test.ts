@@ -54,6 +54,13 @@ function pixelAt(across: number, down = 0.5): number[] {
   return [...(data ?? [])];
 }
 
+/** Moves a range slider to `value`, as dragging it would. */
+function slide(element: Element, value: number): void {
+  const slider = element as HTMLInputElement;
+  slider.value = String(value);
+  slider.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
 const SAVE_BUTTONS = ["PNG", "SVG", "JSON"];
 
 describe("the main window", () => {
@@ -203,8 +210,9 @@ describe("the main window", () => {
     await expect.element(page.getByLabelText(/Clusters/)).not.toBeInTheDocument();
 
     await page.getByRole("combobox", { name: "Stripe colour" }).selectOptions("dominant");
-    await expect.element(page.getByLabelText(/Clusters/)).toBeVisible();
-    await expect.element(page.getByLabelText(/Vibrance/)).toBeVisible();
+    // Named by their labels, so screen readers say what each one sets.
+    await expect.element(page.getByRole("slider", { name: "Clusters" })).toBeVisible();
+    await expect.element(page.getByRole("slider", { name: "Vibrance" })).toBeVisible();
     await expect.poll(() => backend.renders.length).toBe(2);
     expect(backend.latest.request).toMatchObject({ mode: "quick", method: "dominant" });
 
@@ -218,7 +226,7 @@ describe("the main window", () => {
     await expect.element(page.getByText(/^Quick preview\s+·/)).not.toBeInTheDocument();
   });
 
-  it("only redraws for the layout, hole and size", async () => {
+  it("only redraws for the layout, hole, turns and size", async () => {
     await openFilm();
     backend.latest.finish(["#ff0000", "#0000ff"]);
     await expect.poll(() => backend.renders.length).toBe(2);
@@ -249,6 +257,19 @@ describe("the main window", () => {
     await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([0, 0, 255, 255]);
     expect(pixelAt(0.5, 0.1)).toEqual([255, 0, 0, 255]);
     expect(shape()).toBe(1);
+
+    // A spiral of 5 turns (pitch a twelfth of the side): straight down, the
+    // first coil is red and the last blue; straight up past its end, clear.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("spiral");
+    await expect.poll(() => pixelAt(0.5, 0.583)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.5, 0.917)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0.5, 0.05)[3]).toBe(0);
+    expect(shape()).toBe(1);
+    // One turn: the band's first half reaches straight down; the second
+    // half is blue.
+    slide(page.getByRole("slider", { name: "Turns" }).element(), 1);
+    await expect.poll(() => pixelAt(0.75, 0.5)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.25, 0.5)).toEqual([0, 0, 255, 255]);
 
     await page.getByRole("combobox", { name: "Shape" }).selectOptions("strip");
     await page.getByRole("combobox", { name: "Size" }).selectOptions("a3");
@@ -372,7 +393,7 @@ describe("the main window", () => {
       .toBeVisible();
   });
 
-  it("saves with the chosen layout, hole and size", async () => {
+  it("saves with the chosen layout, hole, turns and size", async () => {
     await openFilm();
     backend.latest.finish(["#ff0000", "#0000ff"]);
     await page.getByRole("combobox", { name: "Shape" }).selectOptions("wheel");
@@ -390,18 +411,33 @@ describe("the main window", () => {
       }),
     ]);
     expect(backend.sent("save")).toEqual([
-      { request: { path: "C:\\films\\film.png", layout: "wheel", hole: 20, size: "1080x1080" } },
+      {
+        request: {
+          path: "C:\\films\\film.png",
+          layout: "wheel",
+          hole: 20,
+          turns: 5,
+          size: "1080x1080",
+        },
+      },
     ]);
 
     // After the full render, the note about the preview goes away.
     await expect.poll(() => backend.renders.length).toBe(2);
     backend.latest.finish(["#ff0000", "#0000ff"]);
     backend.savePath = "C:\\out\\barcode.svg";
-    await page.getByRole("combobox", { name: "Shape" }).selectOptions("rings");
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("spiral");
+    slide(page.getByRole("slider", { name: "Turns" }).element(), 8);
     await page.getByRole("button", { name: "SVG" }).click();
     await expect.element(page.getByText("Saved barcode.svg", { exact: true })).toBeVisible();
     expect(backend.sent("save").at(-1)).toEqual({
-      request: { path: "C:\\out\\barcode.svg", layout: "rings", hole: 20, size: "1080x1080" },
+      request: {
+        path: "C:\\out\\barcode.svg",
+        layout: "spiral",
+        hole: 20,
+        turns: 8,
+        size: "1080x1080",
+      },
     });
   });
 
@@ -486,6 +522,7 @@ describe("the main window", () => {
       ["wheel", "Wheel · around a circle"],
       ["rings", "Rings · from the centre out"],
       ["rings-in", "Rings · from the edge in"],
+      ["spiral", "Spiral · coiled from the centre"],
     ]);
 
     // Tab from the stripe count lands on it.
@@ -496,7 +533,17 @@ describe("the main window", () => {
     // The hole is offered for the wheel only.
     await shape.selectOptions("wheel");
     await expect.element(page.getByLabelText(/Hole/)).toBeVisible();
+    await expect.element(page.getByLabelText(/Turns/)).not.toBeInTheDocument();
     await shape.selectOptions("rings");
+    await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
+    // Each slider is named by its label, its value read out separately.
+    await expect.element(page.getByRole("slider", { name: "Hole" })).not.toBeInTheDocument();
+    await shape.selectOptions("wheel");
+    await expect.element(page.getByRole("slider", { name: "Hole" })).toBeVisible();
+    await shape.selectOptions("rings");
+    // The turns for the spiral only.
+    await shape.selectOptions("spiral");
+    await expect.element(page.getByRole("slider", { name: "Turns" })).toBeVisible();
     await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
   });
 

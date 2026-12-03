@@ -31,6 +31,7 @@
     { value: "wheel", label: "Wheel · around a circle" },
     { value: "rings", label: "Rings · from the centre out" },
     { value: "rings-in", label: "Rings · from the edge in" },
+    { value: "spiral", label: "Spiral · coiled from the centre" },
   ];
 
   const SIZES = [
@@ -64,6 +65,7 @@
   // How to show and save it.
   let layout = $state<Layout>("strip");
   let hole = $state(20);
+  let turns = $state(5);
   let size = $state<string>("hd");
 
   let result = $state<api.RenderResult | null>(null);
@@ -87,7 +89,7 @@
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
 
   // Re-render when the video or a setting that changes the colours changes
-  // (layout, hole and size only redraw). The run for the old values stops at
+  // (layout, hole, turns and size only redraw). The run for the old values stops at
   // once, so nothing from it shows; only starting the new one waits a moment,
   // so dragging a slider or typing a number starts one render, not one per
   // step.
@@ -127,7 +129,7 @@
     canvas.height = Math.round(height * scale);
     const context = canvas.getContext("2d");
     if (context !== null && result !== null) {
-      draw(context, result.colours, layout, hole);
+      draw(context, result.colours, layout, { hole, turns });
     }
   });
 
@@ -215,7 +217,7 @@
     try {
       // Described from what was saved, not from `result`: another video or a
       // newer render may be showing by the time saving finishes.
-      const saved = await api.save({ path, layout, hole, size });
+      const saved = await api.save({ path, layout, hole, turns, size });
       const preview =
         saved.mode === "quick" ? " (from the quick preview; the full render isn't finished)" : "";
       notice = `Saved ${fileName(path)}${preview}`;
@@ -265,13 +267,13 @@
         </select>
       </label>
       {#if method === "dominant"}
-        <label>
+        <label for="clusters">
           Clusters <output>{k}</output>
-          <input type="range" min="3" max="8" step="1" bind:value={k} />
+          <input id="clusters" type="range" min="3" max="8" step="1" bind:value={k} />
         </label>
-        <label>
+        <label for="vibrance">
           Vibrance <output>{vibrance.toFixed(1)}</output>
-          <input type="range" min="0" max="3" step="0.1" bind:value={vibrance} />
+          <input id="vibrance" type="range" min="0" max="3" step="0.1" bind:value={vibrance} />
         </label>
       {/if}
       <label>
@@ -305,9 +307,15 @@
         </select>
       </label>
       {#if layout === "wheel"}
-        <label>
+        <label for="hole">
           Hole <output>{hole}%</output>
-          <input type="range" min="0" max="90" step="1" bind:value={hole} />
+          <input id="hole" type="range" min="0" max="90" step="1" bind:value={hole} />
+        </label>
+      {/if}
+      {#if layout === "spiral"}
+        <label for="turns">
+          Turns <output>{turns}</output>
+          <input id="turns" type="range" min="1" max="20" step="1" bind:value={turns} />
         </label>
       {/if}
     </fieldset>

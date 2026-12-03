@@ -126,6 +126,8 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
         Layout::Wheel { hole } => write!(text, " in a wheel with a {hole}% hole"),
         Layout::Rings { inward: false } => write!(text, " in rings from the centre outward"),
         Layout::Rings { inward: true } => write!(text, " in rings from the edge inward"),
+        Layout::Spiral { turns: 1 } => write!(text, " in a spiral of 1 turn"),
+        Layout::Spiral { turns } => write!(text, " in a spiral of {turns} turns"),
     };
     let _ = match options.method {
         Method::Average => write!(text, ", each the average colour of its frames"),
@@ -227,6 +229,8 @@ mod tests {
             describe(Layout::Rings { inward: true })
                 .contains("1 stripe in rings from the edge inward, each")
         );
+        assert!(describe(Layout::Spiral { turns: 5 }).contains(" in a spiral of 5 turns, each"));
+        assert!(describe(Layout::Spiral { turns: 1 }).contains(" in a spiral of 1 turn, each"));
     }
 
     #[test]

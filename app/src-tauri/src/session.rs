@@ -341,6 +341,7 @@ mod tests {
             path: dir.path().join("out.png"),
             layout: LayoutChoice::Strip,
             hole: 0,
+            turns: 5,
             size: "hd".into(),
         };
         assert_eq!(
@@ -381,6 +382,7 @@ mod tests {
                 path: dir.path().join(name),
                 layout,
                 hole: 20,
+                turns: 5,
                 size: "40x30".into(),
             })
         };

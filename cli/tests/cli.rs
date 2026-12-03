@@ -166,9 +166,10 @@ fn help_flag_prints_usage() {
     assert!(text.contains("Usage: frameprint-cli"), "{text}");
     assert!(text.contains("--output <FILE>"), "{text}");
     assert!(
-        text.contains("--layout <strip|wheel|rings|rings-in>"),
+        text.contains("--layout <strip|wheel|rings|rings-in|spiral>"),
         "{text}"
     );
+    assert!(text.contains("--turns <1-50>"), "{text}");
 }
 
 #[test]
@@ -1052,6 +1053,43 @@ fn inward_rings_png_and_svg_match_golden_files() {
     assert_golden("red-blue-rings-in-24.svg", &files[1]);
     assert!(
         stdout(&output).contains("(rings-in, 24x24, 12 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn spiral_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // Many different stripes on few turns, so pieces, reaches and band
+    // edges are all exercised.
+    let clip = test_pattern(&tools);
+    let (output, files) = tools.outputs(
+        &clip,
+        &["spiral.png", "spiral.svg"],
+        &[
+            "--layout",
+            "spiral",
+            "--turns",
+            "3",
+            "--size",
+            "64x48",
+            "--stripes",
+            "50",
+        ],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (64, 48));
+    // Corners clear; the last coil straight down (radius 15.3–20.7 around
+    // (32, 24), pitch 6) is opaque.
+    assert_eq!(pixels[0], [0, 0, 0, 0]);
+    assert_eq!(pixels[42 * 64 + 32][3], 255);
+    assert_golden("testsrc2-spiral-64x48.png", &files[0]);
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    assert!(svg.contains("50 stripes in a spiral of 3 turns"), "{svg}");
+    assert_golden("testsrc2-spiral-64x48.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(spiral, 64x48, 50 stripes"),
         "{}",
         stdout(&output)
     );
