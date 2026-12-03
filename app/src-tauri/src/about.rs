@@ -250,9 +250,12 @@ mod tests {
 
         std::fs::create_dir(&missing).unwrap();
         let info = none.with_licences(Some(&missing));
-        assert_eq!(info.licences, Some(missing.display().to_string()));
+        // The temporary folder may be inside the home folder (as on Windows
+        // by default), so it is shown with `~` like any other.
+        let shown = hide_home(&missing.display().to_string());
+        assert_eq!(info.licences.as_ref(), Some(&shown));
         let value = serde_json::to_value(&info).unwrap();
-        assert_eq!(value["licences"], missing.display().to_string());
+        assert_eq!(value["licences"], shown);
         // The folder is not part of a bug report.
         assert!(!info.details.contains("licenses"));
     }
