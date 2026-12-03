@@ -15,6 +15,7 @@ pub mod archive;
 pub mod licences;
 pub mod sources;
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -111,7 +112,7 @@ pub fn run(root: &Path) -> Result<PathBuf> {
     }
     ffmpeg::run(root)?;
 
-    let target = target_dir(root);
+    let target = target_dir(root)?;
     let work = target.join("package");
     fresh_dir(&work)?;
     let app = root.join("app");
@@ -165,7 +166,10 @@ pub fn run(root: &Path) -> Result<PathBuf> {
                 platform.bundles(),
                 "--config",
             ])
-            .arg(&config),
+            .arg(&config)
+            // Tauri's cargo runs in app/src-tauri: the bundles must still
+            // land where they are looked for below.
+            .env("CARGO_TARGET_DIR", &target),
         &app,
     )?;
 
@@ -408,9 +412,26 @@ fn run_command(command: &mut Command, dir: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Cargo's output folder: `CARGO_TARGET_DIR` or `target`.
-fn target_dir(root: &Path) -> PathBuf {
-    std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), PathBuf::from)
+/// Cargo's output folder, as an absolute path: see [`resolve_target_dir`].
+fn target_dir(root: &Path) -> Result<PathBuf> {
+    let current = std::env::current_dir().context("could not tell the current folder")?;
+    Ok(resolve_target_dir(
+        root,
+        std::env::var_os("CARGO_TARGET_DIR").as_deref(),
+        &current,
+    ))
+}
+
+/// Cargo's output folder for the workspace at `root`: `target` in it, or
+/// `variable` (`CARGO_TARGET_DIR`) when set. A relative `variable` counts
+/// from `current`, the folder cargo was started in, as cargo reads it. The
+/// result is absolute, so the tools started from other folders (Tauri from
+/// `app`, its cargo from `app/src-tauri`) all use the same folder.
+pub fn resolve_target_dir(root: &Path, variable: Option<&OsStr>, current: &Path) -> PathBuf {
+    match variable.filter(|dir| !dir.is_empty()) {
+        Some(dir) => current.join(dir),
+        None => root.join("target"),
+    }
 }
 
 /// Empties `dir`, making it if needed.
@@ -611,6 +632,47 @@ mod tests {
             assert_eq!(text.lines().next().unwrap().trim(), first_line);
             assert!(text.contains("Version 3, 29 June 2007"));
         }
+    }
+
+    #[test]
+    fn the_target_folder_is_always_absolute() {
+        let root = Path::new(if cfg!(windows) { "C:\\work" } else { "/work" });
+        let current = root.join("somewhere");
+        // Unset or empty: the workspace's own target folder.
+        assert_eq!(
+            resolve_target_dir(root, None, &current),
+            root.join("target")
+        );
+        assert_eq!(
+            resolve_target_dir(root, Some(OsStr::new("")), &current),
+            root.join("target")
+        );
+        // Relative: from the folder cargo was started in, as cargo reads it.
+        let relative = Path::new("build").join("out");
+        let resolved = resolve_target_dir(root, Some(relative.as_os_str()), &current);
+        assert_eq!(resolved, current.join("build").join("out"));
+        assert!(resolved.is_absolute());
+        // Absolute: as it is.
+        let elsewhere = if cfg!(windows) {
+            "D:\\cache\\target"
+        } else {
+            "/cache/target"
+        };
+        assert_eq!(
+            resolve_target_dir(root, Some(OsStr::new(elsewhere)), &current),
+            Path::new(elsewhere)
+        );
+        // So the Tauri config and the licence folder under it are absolute
+        // too, wherever Tauri runs.
+        let config = tauri_config(&resolved.join("package").join("licenses-app"));
+        let value: serde_json::Value = serde_json::from_str(&config).unwrap();
+        let (source, _) = value["bundle"]["resources"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .next()
+            .unwrap();
+        assert!(Path::new(source).is_absolute(), "{source}");
     }
 
     #[test]
