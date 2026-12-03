@@ -507,12 +507,16 @@ impl Image {
         }
         if let Some(metadata) = &self.metadata {
             for (keyword, text) in metadata.keywords() {
-                // tEXt, which every reader knows, holds only Latin-1; a title
-                // in another script goes in an iTXt chunk (UTF-8) instead.
-                if text.chars().all(|c| u32::from(c) <= 0xFF) {
-                    encoder.add_text_chunk(keyword.to_owned(), text.to_owned())?;
+                // No text chunk may hold NUL.
+                let text = text.replace('\0', "\u{fffd}");
+                // tEXt, which every reader knows, holds only printable
+                // Latin-1 and line feeds; anything else (another script, a
+                // control character a file name may hold) goes in an iTXt
+                // chunk (UTF-8) instead.
+                if text.chars().all(fits_text_chunk) {
+                    encoder.add_text_chunk(keyword.to_owned(), text)?;
                 } else {
-                    encoder.add_itxt_chunk(keyword.to_owned(), text.to_owned())?;
+                    encoder.add_itxt_chunk(keyword.to_owned(), text)?;
                 }
             }
             // The same again as XMP, the form Windows shows in a file's
@@ -535,6 +539,12 @@ impl Image {
     pub fn save_png(&self, path: &Path) -> Result<(), Error> {
         save_with(path, |writer| self.encode_png(writer))
     }
+}
+
+/// True for a character a PNG `tEXt` chunk may hold: printable Latin-1
+/// (U+0020 to U+007E and U+00A1 to U+00FF) or a line feed.
+const fn fits_text_chunk(character: char) -> bool {
+    matches!(character, '\n' | ' '..='~' | '\u{a1}'..='\u{ff}')
 }
 
 /// Writes `text` to a file, safely (see [`save_with`]).
@@ -1271,6 +1281,82 @@ mod tests {
         assert_eq!(dims.unit, png::Unit::Meter);
         // The pixels are unchanged.
         assert_eq!(decode(&marked).2, decode(&plain).2);
+    }
+
+    /// A PNG's text chunks other than XMP, as (keyword, text, true when
+    /// UTF-8 `iTXt`), sorted by keyword.
+    fn text_chunks(bytes: &[u8]) -> Vec<(String, String, bool)> {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let info = reader.info();
+        let latin1 = info
+            .uncompressed_latin1_text
+            .iter()
+            .map(|chunk| (chunk.keyword.clone(), chunk.text.clone(), false));
+        let utf8 = info
+            .utf8_text
+            .iter()
+            .filter(|chunk| chunk.keyword != XMP_KEYWORD)
+            .map(|chunk| (chunk.keyword.clone(), chunk.get_text().unwrap(), true));
+        let mut all: Vec<_> = latin1.chain(utf8).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn text_chunks_hold_only_what_png_allows_in_them() {
+        let image = strip(&[RED], 1, 1).unwrap().with_metadata(Metadata {
+            // NUL is allowed in no text chunk: it becomes U+FFFD, which only
+            // iTXt can hold.
+            title: "A\0B".to_owned(),
+            // A control character (a Linux file name may hold one) is not
+            // printable Latin-1, so it needs iTXt; so do a tab and a
+            // no-break space (U+00A0, not among tEXt's printable ones).
+            software: "frameprint\u{1}x\tnbsp\u{a0}".to_owned(),
+            // Printable Latin-1 and line feeds stay in tEXt.
+            description: "Caf\u{e9} ~ \u{a1}\u{ff}\nnext line".to_owned(),
+        });
+        let mut bytes = Vec::new();
+        image.encode_png(&mut bytes).unwrap();
+        assert_eq!(
+            text_chunks(&bytes),
+            [
+                (
+                    "Description".to_owned(),
+                    "Caf\u{e9} ~ \u{a1}\u{ff}\nnext line".to_owned(),
+                    false
+                ),
+                (
+                    "Software".to_owned(),
+                    "frameprint\u{1}x\tnbsp\u{a0}".to_owned(),
+                    true
+                ),
+                ("Title".to_owned(), "A\u{fffd}B".to_owned(), true),
+            ]
+        );
+        // No NUL anywhere a chunk's text is stored.
+        let text = |name: &[u8]| {
+            let at = bytes.windows(4).position(|window| window == name).unwrap();
+            let length = u32::from_be_bytes(bytes[at - 4..at].try_into().unwrap());
+            (at, usize::try_from(length).unwrap())
+        };
+        for name in [b"tEXt", b"iTXt"] {
+            let (at, length) = text(name);
+            let data = &bytes[at + 4..at + 4 + length];
+            let keyword_end = data.iter().position(|&b| b == 0).unwrap();
+            let after = if name == b"iTXt" {
+                // Compression flag and method, then language and translated
+                // keyword, each ended by a NUL.
+                let rest = &data[keyword_end + 3..];
+                let language_end = rest.iter().position(|&b| b == 0).unwrap();
+                let rest = &rest[language_end + 1..];
+                &rest[rest.iter().position(|&b| b == 0).unwrap() + 1..]
+            } else {
+                &data[keyword_end + 1..]
+            };
+            assert!(!after.contains(&0), "{name:?}: {after:?}");
+        }
     }
 
     #[test]
