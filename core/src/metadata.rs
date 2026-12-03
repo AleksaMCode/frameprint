@@ -102,11 +102,23 @@ impl Metadata {
 /// The keyword of the PNG `iTXt` chunk that holds an XMP packet.
 pub const XMP_KEYWORD: &str = "XML:com.adobe.xmp";
 
-/// `text` safe inside an XML element.
+/// `text` safe inside an XML element. Characters XML 1.0 forbids, even as
+/// character references (most control characters, which a Linux file name
+/// may hold, and U+FFFE and U+FFFF), become U+FFFD, the replacement
+/// character; tabs, line breaks and all other Unicode stay as they are.
 pub(crate) fn escape(text: &str) -> String {
-    text.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '\t' | '\n' | '\r' => escaped.push(character),
+            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => escaped.push(char::REPLACEMENT_CHARACTER),
+            _ => escaped.push(character),
+        }
+    }
+    escaped
 }
 
 /// E.g. `A movie barcode of film.mkv (2:00:00): 1920 stripes in a strip,
@@ -407,6 +419,51 @@ mod tests {
         assert!(!xmp.contains("Date"));
         assert_eq!(xmp.matches('<').count(), xmp.matches('>').count());
         assert_eq!(escape("a & b < c > d"), "a &amp; b &lt; c &gt; d");
+    }
+
+    #[test]
+    fn characters_xml_forbids_are_replaced_so_the_xml_parses() {
+        // A Linux file name may hold any byte but `/` and NUL.
+        let metadata = Metadata::new(
+            &barcode(4, 1000, None),
+            &Options::new(4),
+            Path::new("film\u{1}\u{1f}\u{ffff} & <tab>\tline\nend é 千 🎬.mkv"),
+            Layout::Strip,
+        );
+        assert!(metadata.title.contains('\u{1}'));
+        let kept = "film\u{fffd}\u{fffd}\u{fffd} & <tab>\tline\nend é 千 🎬";
+
+        let xmp = metadata.xmp();
+        let document = roxmltree::Document::parse(&xmp).unwrap();
+        let text = |name: &str| {
+            document
+                .descendants()
+                .find(|node| node.tag_name().name() == name)
+                .and_then(|node| node.descendants().find_map(|node| node.text()))
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(text("title"), kept);
+        assert!(text("description").contains(&format!("of {kept}.mkv (0:01)")));
+
+        let svg = crate::svg::describe(
+            "<svg xmlns=\"http://www.w3.org/2000/svg\">\n</svg>\n",
+            &metadata,
+        );
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let title = document
+            .descendants()
+            .find(|node| node.has_tag_name("title"))
+            .and_then(|node| node.text());
+        assert_eq!(title, Some(kept));
+
+        // The parser does refuse them, raw or as references.
+        assert!(roxmltree::Document::parse("<a>\u{1}</a>").is_err());
+        assert!(roxmltree::Document::parse("<a>&#1;</a>").is_err());
+        assert_eq!(
+            escape("\u{0}\u{b}\u{c}\r\u{fffe}\u{fffd}"),
+            "\u{fffd}\u{fffd}\u{fffd}\r\u{fffd}\u{fffd}"
+        );
     }
 
     #[test]

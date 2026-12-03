@@ -26,4 +26,5 @@ workspace = true
 
 [dev-dependencies]
 log = "0.4.35"
+roxmltree = "0.21.2"
 
