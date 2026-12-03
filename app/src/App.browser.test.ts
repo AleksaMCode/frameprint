@@ -229,7 +229,7 @@ describe("the main window", () => {
     expect(shape()).toBe(1.78);
 
     await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
-    await page.getByText("Wheel", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("wheel");
     await expect.element(page.getByLabelText(/Hole/)).toBeVisible();
     await expect.poll(shape).toBe(1);
     // A wheel leaves the corners transparent.
@@ -238,14 +238,14 @@ describe("the main window", () => {
 
     // Rings: square, no hole, the first stripe in the middle and the last
     // outside it.
-    await page.getByText("Rings", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("rings");
     await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
     expect(shape()).toBe(1);
     await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([255, 0, 0, 255]);
     expect(pixelAt(0.5, 0.1)).toEqual([0, 0, 255, 255]);
     expect(pixelAt(0, 0)[3]).toBe(0);
 
-    await page.getByText("Strip", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("strip");
     await page.getByRole("combobox", { name: "Size" }).selectOptions("a3");
     await expect.poll(shape).toBe(1.41);
 
@@ -370,7 +370,7 @@ describe("the main window", () => {
   it("saves with the chosen layout, hole and size", async () => {
     await openFilm();
     backend.latest.finish(["#ff0000", "#0000ff"]);
-    await page.getByText("Wheel", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("wheel");
     await page.getByRole("combobox", { name: "Size" }).selectOptions("1080x1080");
 
     await page.getByRole("button", { name: "PNG" }).click();
@@ -392,7 +392,7 @@ describe("the main window", () => {
     await expect.poll(() => backend.renders.length).toBe(2);
     backend.latest.finish(["#ff0000", "#0000ff"]);
     backend.savePath = "C:\\out\\barcode.svg";
-    await page.getByText("Rings", { exact: true }).click();
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("rings");
     await page.getByRole("button", { name: "SVG" }).click();
     await expect.element(page.getByText("Saved barcode.svg", { exact: true })).toBeVisible();
     expect(backend.sent("save").at(-1)).toEqual({
@@ -471,32 +471,27 @@ describe("the main window", () => {
     expect(sidebar.scrollHeight).toBeGreaterThan(sidebar.clientHeight);
   });
 
-  it("shows keyboard focus on the layout options, not mouse focus", async () => {
+  it("offers the layouts in a menu reached from the stripe count", async () => {
     await render(App);
-    const label = (name: string): HTMLElement =>
-      page.getByText(name, { exact: true }).element() as HTMLElement;
-    const ringed = (name: string): boolean => getComputedStyle(label(name)).outlineStyle !== "none";
+    const shape = page.getByRole("combobox", { name: "Shape" });
+    await expect.element(shape).toHaveValue("strip");
+    const options = [...(shape.element() as HTMLSelectElement).options];
+    expect(options.map((option) => [option.value, option.text])).toEqual([
+      ["strip", "Strip · side by side"],
+      ["wheel", "Wheel · around a circle"],
+      ["rings", "Rings · from the centre out"],
+    ]);
 
-    // Tab from the stripe count lands on the selected option, Strip.
+    // Tab from the stripe count lands on it.
     await page.getByRole("spinbutton", { name: "Stripes" }).click();
     await userEvent.keyboard("{Tab}");
-    expect(document.activeElement).toBe(page.getByRole("radio", { name: "Strip" }).element());
-    expect(ringed("Strip")).toBe(true);
-    expect(ringed("Wheel")).toBe(false);
+    expect(document.activeElement).toBe(shape.element());
 
-    // The arrow keys move to Wheel and choose it, and the ring follows.
-    await userEvent.keyboard("{ArrowRight}");
+    // The hole is offered for the wheel only.
+    await shape.selectOptions("wheel");
     await expect.element(page.getByLabelText(/Hole/)).toBeVisible();
-    expect(ringed("Wheel")).toBe(true);
-    expect(ringed("Strip")).toBe(false);
-    await userEvent.keyboard("{ArrowRight}");
+    await shape.selectOptions("rings");
     await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
-    expect(ringed("Rings")).toBe(true);
-    expect(ringed("Wheel")).toBe(false);
-
-    // A mouse click chooses without a ring.
-    await page.getByText("Strip", { exact: true }).click();
-    expect(ringed("Strip")).toBe(false);
   });
 
   it("opens the About panel from the sidebar", async () => {

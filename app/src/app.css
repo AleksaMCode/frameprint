@@ -159,41 +159,6 @@ button.primary {
   font-weight: 600;
 }
 
-.segmented {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  overflow: hidden;
-}
-
-.segmented label {
-  display: block;
-  padding: 6px;
-  text-align: center;
-  cursor: pointer;
-}
-
-.segmented label.checked {
-  background: var(--accent);
-  color: var(--accent-text);
-}
-
-.segmented input {
-  position: absolute;
-  opacity: 0;
-  pointer-events: none;
-}
-
-/* The radios are invisible, so their focus ring is too: show it on the label
-   instead, for keyboard focus only (not after a click). In the label's text
-   colour so it shows on the selected option too, and inset because the
-   switch clips its edges. */
-.segmented label:has(input:focus-visible) {
-  outline: 2px solid currentColor;
-  outline-offset: -4px;
-}
-
 .save {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

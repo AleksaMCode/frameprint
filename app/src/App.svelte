@@ -26,6 +26,12 @@
 
   let aboutOpen = $state(false);
 
+  const LAYOUTS: { value: Layout; label: string }[] = [
+    { value: "strip", label: "Strip · side by side" },
+    { value: "wheel", label: "Wheel · around a circle" },
+    { value: "rings", label: "Rings · from the centre out" },
+  ];
+
   const SIZES = [
     { value: "hd", label: "HD · 1920 × 1080" },
     { value: "4k", label: "4K · 3840 × 2160" },
@@ -289,17 +295,14 @@
 
     <fieldset>
       <legend>Layout</legend>
-      <div class="segmented" role="radiogroup" aria-label="Layout">
-        <label class:checked={layout === "strip"}>
-          <input type="radio" value="strip" bind:group={layout} />Strip
-        </label>
-        <label class:checked={layout === "wheel"}>
-          <input type="radio" value="wheel" bind:group={layout} />Wheel
-        </label>
-        <label class:checked={layout === "rings"}>
-          <input type="radio" value="rings" bind:group={layout} />Rings
-        </label>
-      </div>
+      <label>
+        Shape
+        <select bind:value={layout}>
+          {#each LAYOUTS as option (option.value)}
+            <option value={option.value}>{option.label}</option>
+          {/each}
+        </select>
+      </label>
       {#if layout === "wheel"}
         <label>
           Hole <output>{hole}%</output>
