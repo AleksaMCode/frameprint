@@ -95,16 +95,30 @@ fn append_dir<W: Write>(tar: &mut tar::Builder<W>, name: &str) -> Result<()> {
 ///
 /// # Errors
 ///
-/// When a file cannot be read or the list written.
+/// When the folder cannot be listed, a file in it cannot be read or has a
+/// name that is not Unicode, or the list cannot be written. A file is never
+/// left out quietly, since it would then ship with no checksum.
 pub fn write_checksums(dir: &Path) -> Result<PathBuf> {
     let mut lines = String::new();
-    let mut names: Vec<String> = fs::read_dir(dir)
-        .with_context(|| format!("could not list {}", dir.display()))?
-        .filter_map(Result::ok)
-        .filter(|entry| entry.path().is_file())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name != CHECKSUMS)
-        .collect();
+    let mut names = Vec::new();
+    for entry in fs::read_dir(dir).with_context(|| format!("could not list {}", dir.display()))? {
+        let path = entry
+            .with_context(|| format!("could not list {}", dir.display()))?
+            .path();
+        // Follows links, as reading the file does.
+        let metadata =
+            fs::metadata(&path).with_context(|| format!("could not read {}", path.display()))?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .with_context(|| format!("{} does not have a Unicode name", path.display()))?;
+        if name != CHECKSUMS {
+            names.push(name.to_owned());
+        }
+    }
     names.sort();
     for name in names {
         let path = dir.join(&name);
@@ -286,6 +300,38 @@ mod tests {
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  a.exe\n\
              3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d  b.deb\n"
         );
+    }
+
+    /// A file name that is not Unicode: invalid UTF-8 on Unix, an unpaired
+    /// surrogate on Windows.
+    fn not_unicode() -> std::ffi::OsString {
+        #[cfg(unix)]
+        {
+            use std::os::unix::ffi::OsStringExt;
+            std::ffi::OsString::from_vec(b"film-\xff.zip".to_vec())
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStringExt;
+            let mut wide: Vec<u16> = "film-".encode_utf16().collect();
+            wide.push(0xd800);
+            wide.extend(".zip".encode_utf16());
+            std::ffi::OsString::from_wide(&wide)
+        }
+    }
+
+    #[test]
+    fn a_file_with_a_name_that_is_not_unicode_is_an_error_not_left_out() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a.exe"), b"").unwrap();
+        // Some file systems (macOS's) refuse such names; nothing to test.
+        if fs::write(tmp.path().join(not_unicode()), b"film").is_err() {
+            return;
+        }
+        let err = write_checksums(tmp.path()).unwrap_err().to_string();
+        assert!(err.ends_with("does not have a Unicode name"), "{err}");
+        assert!(err.contains("film-"), "{err}");
+        assert!(!tmp.path().join(CHECKSUMS).exists());
     }
 
     #[test]
