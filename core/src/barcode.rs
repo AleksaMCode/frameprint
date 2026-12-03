@@ -538,8 +538,8 @@ impl Decoding {
             height: ANALYSIS_HEIGHT,
             frame_rate: self.frame_rate,
             crop,
-            // Seeking before decoding is exact: frames before the start are
-            // decoded but not output, and time starts again at 0 there.
+            // Time starts again at 0 at the start, which shows the frame on
+            // screen then (see `FrameRequest::start_ms`).
             start_ms: (self.start_ms > 0).then_some(self.start_ms),
             // A full render stops after the last frame before the end
             // (`frames_before` counts them exactly); a quick one stops at its

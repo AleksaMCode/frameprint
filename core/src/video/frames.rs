@@ -55,6 +55,14 @@ pub struct FrameRequest {
     pub crop: Option<Crop>,
     /// Where to start decoding, in milliseconds from the beginning. Seeking
     /// happens before decoding (`-ss` before `-i`), so it is fast.
+    ///
+    /// Decoding starts at the keyframe at or before the start
+    /// (`-noaccurate_seek`), and every frame from there on is kept. Times
+    /// still count from the start asked for, frames before it being
+    /// negative, and the `fps` filter keeps only the last of those, for
+    /// time 0: the frame on screen at the start. An exact seek would drop
+    /// it with the others, so a start between frames would show the next
+    /// frame early, and one inside a video's last frame no frame at all.
     pub start_ms: Option<u64>,
     /// Stop after this many frames.
     pub frame_limit: Option<u32>,
@@ -64,11 +72,9 @@ pub struct FrameRequest {
     /// until the end, so `frame_rate` still yields evenly spaced frames over
     /// the whole video, each showing the latest keyframe.
     ///
-    /// Combined with `start_ms`, decoding starts at the keyframe at or before
-    /// the start (`-noaccurate_seek`); an exact seek would drop it, so a
-    /// start after a video's last keyframe would give no frames at all. Times
-    /// still count from the start asked for, that keyframe's being negative,
-    /// so it shows until the next keyframe's own time, as in a full render.
+    /// Combined with `start_ms`, the keyframe at or before the start is
+    /// kept (see there), so it shows until the next keyframe's own time, and
+    /// a start after a video's last keyframe still gives frames.
     pub keyframes_only: Option<u64>,
     /// Use only source frames from this part of the video, as `start..end`
     /// milliseconds from its beginning; the rest are dropped before anything
@@ -173,12 +179,6 @@ impl FrameRequest {
         }
     }
 
-    /// True when decoding keyframes only from a start time: the case where
-    /// the keyframe before the start must be kept rather than dropped.
-    const fn seeks_to_a_keyframe(&self) -> bool {
-        self.start_ms.is_some() && self.keyframes_only.is_some()
-    }
-
     /// Arguments for `ffmpeg`: raw RGB frames of the first real video stream
     /// on stdout, only errors on stderr.
     ///
@@ -195,13 +195,12 @@ impl FrameRequest {
         if let Some(start_ms) = self.start_ms {
             args.push("-ss".into());
             args.push(seconds(start_ms).into());
+            // Keeps the frame on screen at the start (see `start_ms`).
+            args.push("-noaccurate_seek".into());
         }
         if self.keyframes_only.is_some() {
             args.push("-skip_frame".into());
             args.push("nokey".into());
-        }
-        if self.seeks_to_a_keyframe() {
-            args.push("-noaccurate_seek".into());
         }
         args.push("-noautorotate".into());
         args.push("-i".into());
@@ -651,7 +650,7 @@ mod tests {
         };
         let args = texts(&r.args().unwrap());
         assert_eq!(
-            args[..8],
+            args[..9],
             [
                 "-nostdin",
                 "-hide_banner",
@@ -659,12 +658,13 @@ mod tests {
                 "error",
                 "-ss",
                 "83.045",
+                "-noaccurate_seek",
                 "-noautorotate",
                 "-i"
             ]
         );
-        assert!(args[8].starts_with("file:"));
-        assert_eq!(args[9..13], ["-map", "0:V:0", "-frames:v", "3"]);
+        assert!(args[9].starts_with("file:"));
+        assert_eq!(args[10..14], ["-map", "0:V:0", "-frames:v", "3"]);
         let zero = FrameRequest {
             start_ms: Some(5),
             ..request()
@@ -773,18 +773,19 @@ mod tests {
              trim=duration=2.000"
         );
 
-        // Neither without a start (quick mode) nor without keyframes-only
-        // (exact seeks of every frame).
-        let quick = FrameRequest {
+        // Without a start there is no seek; every frame is decoded from a
+        // start the same way as keyframes are.
+        let whole = FrameRequest {
             start_ms: None,
             ..sample.clone()
         };
-        let exact = FrameRequest {
+        assert!(!texts(&whole.args().unwrap()).contains(&"-noaccurate_seek".to_owned()));
+        let every_frame = FrameRequest {
             keyframes_only: None,
             ..sample
         };
-        for other in [quick, exact] {
-            assert!(!texts(&other.args().unwrap()).contains(&"-noaccurate_seek".to_owned()));
+        assert!(texts(&every_frame.args().unwrap()).contains(&"-noaccurate_seek".to_owned()));
+        for other in [whole, every_frame] {
             assert!(!other.filter().contains("setpts"), "{}", other.filter());
         }
     }

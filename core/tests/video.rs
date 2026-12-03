@@ -654,18 +654,22 @@ fn barcode_in(
 }
 
 #[test]
-fn a_trim_to_the_end_of_the_file_decodes_every_frame_before_it() {
+fn a_trimmed_part_shows_every_frame_on_screen_during_it() {
     use frameprint_core::barcode::{self, CropMode, Options};
     use frameprint_core::trim::{TimePoint, Trim};
     let Some(tools) = tools() else { return };
-    // One frame a second, at 0, 1, 2 and 3 s, ending at 4 s.
+    // One frame a second, ending at 4 s: red at 0 s, blue at 1 s, lime at
+    // 2 s, white at 3 s.
     let clip = tools.make_clip(
         "four-seconds.mkv",
         &[
             "-f",
             "lavfi",
             "-i",
-            "testsrc=s=16x9:r=1:d=4",
+            "color=black:s=16x9:r=1:d=4,format=gbrp,geq=\
+             r='255*(lt(T,1)+gte(T,3))':\
+             g='255*gte(T,2)':\
+             b='255*(gte(T,1)*lt(T,2)+gte(T,3))'",
             "-c:v",
             "ffv1",
         ],
@@ -675,28 +679,39 @@ fn a_trim_to_the_end_of_the_file_decodes_every_frame_before_it() {
         ffmpeg: tools.ffmpeg.clone(),
         ffprobe: tools.ffprobe.clone(),
     };
-    // From 0.75 s to the end at 4 s: 3.25 s, so frames at 0, 1, 2 and 3 s
-    // of the part start before its end, the last one 3.75 s into the video.
-    // The file ends a quarter of a frame after that frame starts, which the
-    // fps filter would round down to drop it. Parts a whole number of frames
-    // long, or ending more than half a frame after their last one, lose
-    // nothing.
-    for (start, frames) in [(750, 4), (250, 4), (1000, 3)] {
+    let lime = Srgb8::new(0, 255, 0);
+    let white = Srgb8::new(255, 255, 255);
+    // Each part runs to the end of the file, and its frame n shows what is
+    // on screen n seconds after its start, to the nearest frame.
+    for (start, colours) in [
+        // 3.25 s left: frames at 0, 1, 2 and 3 s of the part. The file ends
+        // a quarter of a frame after the last one starts; the fps filter
+        // would round that down and drop it.
+        (750, vec![BLUE, lime, white, white]),
+        // Red is still on screen at the start; an exact seek would drop it.
+        (250, vec![RED, BLUE, lime, white]),
+        (1000, vec![BLUE, lime, white]),
+        // Starting inside the last frame: it is all there is, and an exact
+        // seek would drop it, leaving no frames at all.
+        (3250, vec![white]),
+        (3500, vec![white]),
+    ] {
+        let frames = u64::try_from(colours.len()).unwrap();
         let options = Options {
             crop: CropMode::Off,
             trim: Trim {
                 start: Some(TimePoint::FromStart(start)),
                 end: None,
             },
-            ..Options::new(1)
+            ..Options::new(u32::try_from(colours.len()).unwrap())
         };
         let (mut done, mut expected) = (0, 0);
         let barcode = barcode::compute(&barcode_tools, &clip, &options, &mut |progress| {
             (done, expected) = (progress.frames_done, progress.frames_expected);
         })
-        .unwrap();
+        .unwrap_or_else(|err| panic!("from {start} ms: {err}"));
         assert_eq!((done, expected), (frames, frames), "from {start} ms");
-        assert_eq!(barcode.colours.len(), 1);
+        assert_eq!(barcode.colours, colours, "from {start} ms");
     }
 }
 
