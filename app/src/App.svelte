@@ -613,7 +613,11 @@
         </p>
       {:else if notice}
         <p class="notice">{notice}</p>
-      {:else if cancelled && result !== null && status === null}
+      {/if}
+      <!-- Apart from the lines above: a save's result, kept until the next
+           render, must not hide that this one was cancelled, or the way to
+           render it again. -->
+      {#if cancelled && result !== null && status === null}
         <p class="notice">
           <span>
             Rendering cancelled · showing {result.mode === "quick"

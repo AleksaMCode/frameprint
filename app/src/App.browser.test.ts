@@ -607,6 +607,39 @@ describe("the main window", () => {
       .toBeVisible();
   });
 
+  it("says a render was cancelled after the preview was saved, or failed to save", async () => {
+    await openFilm();
+    backend.latest.finish(["#ff0000"]);
+    await expect.poll(() => backend.renders.length).toBe(2);
+    await page.getByRole("button", { name: "PNG" }).click();
+    const saved = page.getByText(
+      "Saved film.png (from the quick preview; the full render isn't finished)",
+    );
+    await expect.element(saved).toBeVisible();
+
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await expect
+      .element(page.getByText("Rendering cancelled · showing the quick preview"))
+      .toBeVisible();
+    await expect.element(saved).toBeVisible();
+    await page.getByRole("button", { name: "Render again" }).click();
+    await expect.poll(() => backend.renders.length).toBe(3);
+    await expect.element(page.getByText(/^Rendering cancelled/)).not.toBeInTheDocument();
+
+    // A save that failed stays said, next to the cancel.
+    backend.saveError = "could not write C:\\films\\film.png: access denied";
+    await page.getByRole("button", { name: "PNG" }).click();
+    const failed = page.getByText("could not write C:\\films\\film.png: access denied");
+    await expect.element(failed).toBeVisible();
+    await page.getByRole("button", { name: "Cancel" }).click();
+    backend.latest.cancelled();
+    await expect
+      .element(page.getByText("Rendering cancelled · showing the quick preview"))
+      .toBeVisible();
+    await expect.element(failed).toBeVisible();
+  });
+
   it("numbers each render before sending it", async () => {
     await openFilm();
     expect(backend.calls.map((call) => call.cmd).filter((cmd) => cmd.includes("render"))).toEqual([
