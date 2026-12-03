@@ -96,39 +96,86 @@ describe("the About panel", () => {
     expect(panel().open).toBe(false);
   });
 
+  /** A transition seen starting on the panel or its backdrop. */
+  interface Seen {
+    pseudo: string;
+    property: string;
+    /** Its length in milliseconds, as the styles gave it when it started. */
+    duration: number;
+  }
+
+  /**
+   * Records, inside the page, every transition that starts on the panel or
+   * its backdrop from now on, until `stop` is called. The tests wait on the
+   * browser automation, which may only answer after a short transition has
+   * already ended and left the running ones; recorded here, it is seen
+   * whenever the test gets to look.
+   */
+  function watchTransitions(): { seen: Seen[]; stop: () => void } {
+    const seen: Seen[] = [];
+    const listener = (event: TransitionEvent): void => {
+      const { target } = event;
+      if (!(target instanceof HTMLDialogElement) || !target.classList.contains("about")) {
+        return;
+      }
+      // Read from the styles, not the running animation: when the page is
+      // busy, a transition may already be over by the time this runs.
+      const style = getComputedStyle(target, event.pseudoElement || null);
+      const properties = style.transitionProperty.split(",").map((name) => name.trim());
+      const durations = style.transitionDuration.split(",").map((time) => time.trim());
+      const index = properties.indexOf(event.propertyName);
+      const time = durations[index % durations.length] ?? "";
+      seen.push({
+        pseudo: event.pseudoElement,
+        property: event.propertyName,
+        duration: Math.round(
+          time.endsWith("ms") ? Number.parseFloat(time) : Number.parseFloat(time) * 1000,
+        ),
+      });
+    };
+    document.addEventListener("transitionrun", listener);
+    return {
+      seen,
+      stop: () => {
+        document.removeEventListener("transitionrun", listener);
+      },
+    };
+  }
+
   it("fades and grows in when opened, and fades out when closed", async () => {
+    const opening = watchTransitions();
     await render(About, { open: true });
     const dialog = panel();
-    /** The running transitions on `pseudo` ("" for the panel), with their lengths. */
-    const running = (pseudo: string): Record<string, unknown>[] =>
-      document
-        .getAnimations()
-        .filter((animation) => {
-          const effect = animation.effect as KeyframeEffect | null;
-          return effect?.target === dialog && (effect.pseudoElement ?? "") === pseudo;
-        })
-        .map((animation) => ({
-          property: (animation as CSSTransition).transitionProperty,
-          duration: animation.effect?.getTiming().duration,
-        }));
-    expect(running("")).toEqual(
-      expect.arrayContaining([
-        { property: "opacity", duration: 180 },
-        { property: "transform", duration: 180 },
-      ]),
-    );
-    expect(running("::backdrop")).toContainEqual({ property: "opacity", duration: 180 });
+    await expect
+      .poll(() => opening.seen)
+      .toEqual(
+        expect.arrayContaining([
+          { pseudo: "", property: "opacity", duration: 180 },
+          { pseudo: "", property: "transform", duration: 180 },
+          { pseudo: "::backdrop", property: "opacity", duration: 180 },
+        ]),
+      );
+    opening.stop();
     // It ends fully shown, at full size.
     await expect.poll(() => getComputedStyle(dialog).opacity).toBe("1");
     expect(getComputedStyle(dialog).transform).toBe("none");
-    await expect.poll(() => running("")).toEqual([]);
 
     // Closing (here with Esc) fades it out, a little faster, and only then
     // hides it.
+    const closing = watchTransitions();
     await userEvent.keyboard("{Escape}");
     expect(dialog.open).toBe(false);
-    expect(running("")).toContainEqual({ property: "opacity", duration: 140 });
-    expect(getComputedStyle(dialog).display).toBe("block");
+    // Hiding is itself a transition of the same length, so it waits for the
+    // fade.
+    await expect
+      .poll(() => closing.seen)
+      .toEqual(
+        expect.arrayContaining([
+          { pseudo: "", property: "opacity", duration: 140 },
+          { pseudo: "", property: "display", duration: 140 },
+        ]),
+      );
+    closing.stop();
     await expect.poll(() => getComputedStyle(dialog).display).toBe("none");
   });
 
