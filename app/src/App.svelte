@@ -107,6 +107,7 @@
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
   const startValid = $derived(isTimeOrEmpty(start));
   const endValid = $derived(isTimeOrEmpty(end));
+  const advancedValid = $derived(stripesValid && startValid && endValid);
 
   // Re-render when the video or a setting that changes the colours changes
   // (layout, hole, turns, row length and size only redraw). The run for the old values stops at
@@ -117,7 +118,7 @@
     // eslint-disable-next-line @typescript-eslint/no-meaningless-void-operator -- reading attempt makes this effect depend on it, so choosing the same video again starts a new run
     void attempt;
     const request =
-      input !== null && stripesValid && startValid && endValid
+      input !== null && advancedValid
         ? { input, stripes, method, k, vibrance, crop, start: start.trim(), end: end.trim() }
         : null;
     untrack(() => {
@@ -310,39 +311,6 @@
           <option value="off">Keep</option>
         </select>
       </label>
-      <label>
-        Stripes
-        <input
-          type="number"
-          min="1"
-          max="100000"
-          step="1"
-          bind:value={stripes}
-          class:invalid={!stripesValid}
-        />
-      </label>
-      <label title="Where to start, e.g. 1:30 or 90s, to skip logos before the film">
-        Start
-        <input
-          type="text"
-          placeholder="0:00"
-          spellcheck="false"
-          autocomplete="off"
-          bind:value={start}
-          class:invalid={!startValid}
-        />
-      </label>
-      <label title="Where to stop, e.g. 2:27:59, or -5s for five seconds before the end">
-        End
-        <input
-          type="text"
-          placeholder="the end"
-          spellcheck="false"
-          autocomplete="off"
-          bind:value={end}
-          class:invalid={!endValid}
-        />
-      </label>
     </fieldset>
 
     <fieldset>
@@ -378,6 +346,47 @@
         </label>
       {/if}
     </fieldset>
+
+    <!-- Collapsed at first; its heading turns red when a value inside it is
+         invalid, since that stops renders even while it is closed. -->
+    <details class="advanced">
+      <summary class:invalid={!advancedValid}>Advanced</summary>
+      <div class="fields">
+        <label>
+          Stripes
+          <input
+            type="number"
+            min="1"
+            max="100000"
+            step="1"
+            bind:value={stripes}
+            class:invalid={!stripesValid}
+          />
+        </label>
+        <label title="Where to start, e.g. 1:30 or 90s, to skip logos before the film">
+          Start
+          <input
+            type="text"
+            placeholder="0:00"
+            spellcheck="false"
+            autocomplete="off"
+            bind:value={start}
+            class:invalid={!startValid}
+          />
+        </label>
+        <label title="Where to stop, e.g. 2:27:59, or -5s for five seconds before the end">
+          End
+          <input
+            type="text"
+            placeholder="the end"
+            spellcheck="false"
+            autocomplete="off"
+            bind:value={end}
+            class:invalid={!endValid}
+          />
+        </label>
+      </div>
+    </details>
 
     <fieldset>
       <legend>Save</legend>

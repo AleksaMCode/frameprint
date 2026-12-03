@@ -36,6 +36,12 @@ async function openFilm(): Promise<void> {
   await expect.poll(() => backend.renders.length).toBe(1);
 }
 
+/** Opens the Advanced section, where the stripe count, start and end are. */
+async function openAdvanced(): Promise<void> {
+  await page.getByText("Advanced", { exact: true }).click();
+  await expect.element(page.getByRole("spinbutton", { name: "Stripes" })).toBeVisible();
+}
+
 function canvas(): HTMLCanvasElement {
   const element = document.querySelector("canvas");
   if (element === null) {
@@ -326,8 +332,34 @@ describe("the main window", () => {
     expect(backend.renders).toHaveLength(2);
   });
 
+  it("keeps the stripe count, start and end in a section collapsed at first", async () => {
+    await openFilm();
+    const advanced = page.getByText("Advanced", { exact: true });
+    // Closed, its fields are hidden (and so not found by their roles).
+    const fields = [...document.querySelectorAll(".advanced input")];
+    expect(fields).toHaveLength(3);
+    for (const field of fields) {
+      await expect.element(page.elementLocator(field)).not.toBeVisible();
+    }
+    await openAdvanced();
+    for (const field of fields) {
+      await expect.element(page.elementLocator(field)).toBeVisible();
+    }
+    // An invalid value stops renders, so the heading shows it even when closed.
+    const stripes = page.getByRole("spinbutton", { name: "Stripes" });
+    await stripes.fill("0");
+    const field = stripes.element();
+    await advanced.click();
+    await expect.element(page.elementLocator(field)).not.toBeVisible();
+    await expect.element(advanced).toHaveClass("invalid");
+    await advanced.click();
+    await stripes.fill("8");
+    await expect.element(advanced).not.toHaveClass("invalid");
+  });
+
   it("flags an invalid stripe count and does not render it", async () => {
     await openFilm();
+    await openAdvanced();
     const stripes = page.getByRole("spinbutton", { name: "Stripes" });
     await stripes.fill("0");
     await expect.element(stripes).toHaveClass("invalid");
@@ -342,6 +374,7 @@ describe("the main window", () => {
 
   it("renders only part of the film, and says which part", async () => {
     await openFilm();
+    await openAdvanced();
     const start = page.getByRole("textbox", { name: "Start" });
     const end = page.getByRole("textbox", { name: "End" });
     await expect.element(start).toHaveValue("");
@@ -373,6 +406,7 @@ describe("the main window", () => {
 
   it("draws the Start and End fields like the other settings", async () => {
     await openFilm();
+    await openAdvanced();
     const look = (element: Element): string[] => {
       const style = getComputedStyle(element);
       return [
@@ -613,7 +647,7 @@ describe("the main window", () => {
     expect(sidebar.scrollHeight).toBeGreaterThan(sidebar.clientHeight);
   });
 
-  it("offers the layouts in a menu reached from the stripe count", async () => {
+  it("offers the layouts in a menu after the colour settings", async () => {
     await render(App);
     const shape = page.getByRole("combobox", { name: "Shape" });
     await expect.element(shape).toHaveValue("strip");
@@ -629,12 +663,20 @@ describe("the main window", () => {
       ["grid", "Grid · rows read like text"],
     ]);
 
-    // Tab from the stripe count passes the start and end, then lands on it.
-    await page.getByRole("spinbutton", { name: "Stripes" }).click();
-    await userEvent.keyboard("{Tab}");
-    expect(document.activeElement).toBe(page.getByRole("textbox", { name: "Start" }).element());
-    await userEvent.keyboard("{Tab}{Tab}");
+    // Tab from the colour settings lands on it, then on the closed Advanced
+    // section and the Size, skipping the fields inside.
+    await page.getByRole("combobox", { name: "Black bars" }).click();
+    await userEvent.keyboard("{Escape}{Tab}");
     expect(document.activeElement).toBe(shape.element());
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(page.getByText("Advanced", { exact: true }).element());
+    await userEvent.keyboard("{Tab}");
+    expect(document.activeElement).toBe(page.getByRole("combobox", { name: "Size" }).element());
+    // Enter opens it, and Tab then goes through its fields.
+    await userEvent.keyboard("{Shift>}{Tab}{/Shift}{Enter}{Tab}");
+    expect(document.activeElement).toBe(
+      page.getByRole("spinbutton", { name: "Stripes" }).element(),
+    );
 
     // The hole is offered for the wheel only.
     await shape.selectOptions("wheel");
