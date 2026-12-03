@@ -281,32 +281,24 @@ impl SaveRequest {
     ///
     /// # Errors
     ///
-    /// A message for a hole above [`MAX_HOLE`], turns outside 1 to
-    /// [`MAX_TURNS`], a row outside 1 second to [`MAX_ROW_SECONDS`] or an
-    /// unknown size.
+    /// A message for an unknown size or, for the layouts that use them, a
+    /// hole above [`MAX_HOLE`], turns outside 1 to [`MAX_TURNS`] or a row
+    /// outside 1 second to [`MAX_ROW_SECONDS`]. Settings a layout ignores
+    /// are not checked.
     pub fn style(&self) -> Result<(Layout, Size), String> {
-        if self.hole > MAX_HOLE {
-            return Err(format!(
-                "the hole must be 0 to {MAX_HOLE}%, not {}%",
-                self.hole
-            ));
-        }
-        if !(1..=MAX_TURNS).contains(&self.turns) {
-            return Err(format!(
-                "the spiral must have 1 to {MAX_TURNS} turns, not {}",
-                self.turns
-            ));
-        }
-        if !(1..=MAX_ROW_SECONDS).contains(&self.row_seconds) {
-            return Err(format!(
-                "a row must be 1 to {MAX_ROW_SECONDS} seconds long, not {}",
-                self.row_seconds
-            ));
-        }
+        let hole = || {
+            if self.hole > MAX_HOLE {
+                return Err(format!(
+                    "the hole must be 0 to {MAX_HOLE}%, not {}%",
+                    self.hole
+                ));
+            }
+            Ok(self.hole)
+        };
         let layout = match self.layout {
             LayoutChoice::Strip => Layout::Strip,
             LayoutChoice::StripVertical => Layout::VerticalStrip,
-            LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
+            LayoutChoice::Wheel => Layout::Wheel { hole: hole()? },
             LayoutChoice::Rings => Layout::Rings {
                 inward: false,
                 widths: self.ring_widths(),
@@ -317,13 +309,29 @@ impl SaveRequest {
             },
             LayoutChoice::Squares => Layout::Squares { inward: false },
             LayoutChoice::SquaresIn => Layout::Squares { inward: true },
-            LayoutChoice::Spiral => Layout::Spiral { turns: self.turns },
-            LayoutChoice::Grid => Layout::Grid {
-                row_seconds: self.row_seconds,
-            },
+            LayoutChoice::Spiral => {
+                if !(1..=MAX_TURNS).contains(&self.turns) {
+                    return Err(format!(
+                        "the spiral must have 1 to {MAX_TURNS} turns, not {}",
+                        self.turns
+                    ));
+                }
+                Layout::Spiral { turns: self.turns }
+            }
+            LayoutChoice::Grid => {
+                if !(1..=MAX_ROW_SECONDS).contains(&self.row_seconds) {
+                    return Err(format!(
+                        "a row must be 1 to {MAX_ROW_SECONDS} seconds long, not {}",
+                        self.row_seconds
+                    ));
+                }
+                Layout::Grid {
+                    row_seconds: self.row_seconds,
+                }
+            }
             LayoutChoice::Skyline => Layout::Skyline { mirrored: false },
             LayoutChoice::Waveform => Layout::Skyline { mirrored: true },
-            LayoutChoice::Sunburst => Layout::Sunburst { hole: self.hole },
+            LayoutChoice::Sunburst => Layout::Sunburst { hole: hole()? },
         };
         let size: SizeChoice = self.size.parse()?;
         Ok((layout, size.for_layout(layout)))
@@ -569,6 +577,38 @@ mod tests {
             json!({"path": "a.png", "layout": "strip", "hole": 0, "equalArea": true, "turns": 5, "rowSeconds": 300, "size": "hd"}),
         );
         assert_eq!(strip.style().unwrap().0, Layout::Strip);
+    }
+
+    #[test]
+    fn settings_a_layout_ignores_are_not_checked() {
+        let save =
+            |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
+        // A hole, turns and row length all out of range: only the layout
+        // that uses one refuses it.
+        let style = |layout: &str| {
+            save(json!({"path": "a.png", "layout": layout, "hole": 91, "turns": 0, "rowSeconds": 0, "size": "hd"}))
+                .style()
+        };
+        for layout in [
+            "strip",
+            "strip-vertical",
+            "rings",
+            "rings-in",
+            "squares",
+            "squares-in",
+            "skyline",
+            "waveform",
+        ] {
+            assert!(style(layout).is_ok(), "{layout}");
+        }
+        for (layout, message) in [
+            ("wheel", "the hole must be 0 to 90%, not 91%"),
+            ("sunburst", "the hole must be 0 to 90%, not 91%"),
+            ("spiral", "the spiral must have 1 to 50 turns, not 0"),
+            ("grid", "a row must be 1 to 3600 seconds long, not 0"),
+        ] {
+            assert_eq!(style(layout).unwrap_err(), message, "{layout}");
+        }
     }
 
     #[test]
