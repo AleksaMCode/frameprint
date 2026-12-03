@@ -58,8 +58,13 @@ fn near_an_edge(geometry: &Geometry, x: f64, y: f64, rings: usize, equal_area: b
         return false;
     }
     let count = count_f64(rings);
-    // The borders on either side of the point; the nearer one counts.
+    // The borders on either side of the point; the nearer one counts. The
+    // one beyond is the next whole border, not the position rounded up:
+    // where the position is whole (at the centre, 0), rounding up would
+    // give the same border again and miss the next one, which with many
+    // rings can lie inside the centre pixel.
     let position = ring_share(radius / geometry.outer, equal_area) * count;
+    let below = position.floor();
     let from = |border: f64| {
         // The centre is no border: the first ring is a whole disc.
         if border < 0.5_f64 {
@@ -68,7 +73,7 @@ fn near_an_edge(geometry: &Geometry, x: f64, y: f64, rings: usize, equal_area: b
             (radius - geometry.outer * ring_reach(border / count, equal_area)).abs()
         }
     };
-    from(position.floor()).min(from(position.ceil())) < EDGE_MARGIN
+    from(below).min(from(below + 1.0_f64)) < EDGE_MARGIN
 }
 
 /// The stripes in the order they are drawn from the centre out: as they are,
@@ -222,6 +227,23 @@ mod tests {
         let image = rings(&colours, 20, 20, false, false).unwrap();
         let inside = image.pixel(10, 4).unwrap();
         assert!(inside.r > 100 && inside.b > 100, "{inside:?}");
+    }
+
+    #[test]
+    fn a_border_close_to_the_centre_is_smoothed() {
+        // 1000 equal-area rings on 21 × 21: the first border is
+        // 10.5 · √(1/1000) ≈ 0.33 from the centre (10.5, 10.5), inside the
+        // centre pixel, which must be mixed, not filled with the first ring.
+        let g = geometry(21, 21);
+        assert!(near_an_edge(&g, 10.5, 10.5, 1000, true));
+        let colours: Vec<Srgb8> = (0..1000)
+            .map(|i| if i % 2 == 0 { RED } else { BLUE })
+            .collect();
+        let image = rings(&colours, 21, 21, false, true).unwrap();
+        let centre = image.pixel(10, 10).unwrap();
+        assert!(centre.r > 100 && centre.b > 100, "{centre:?}");
+        // With few rings the first border is far away: the centre is plain.
+        assert!(!near_an_edge(&g, 10.5, 10.5, 3, true));
     }
 
     #[test]
