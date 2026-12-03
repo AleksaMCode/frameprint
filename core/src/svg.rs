@@ -645,6 +645,28 @@ mod tests {
     }
 
     #[test]
+    fn a_dark_outlier_among_equally_light_stripes_is_a_floor_bar() {
+        // One black stripe and 99 white: both percentiles are white.
+        let mut colours = vec![Srgb8::new(0, 0, 0)];
+        colours.extend([Srgb8::new(255, 255, 255); 99]);
+        let svg = draw(
+            &colours,
+            0,
+            Layout::Skyline { mirrored: false },
+            screen(300, 200),
+        )
+        .unwrap();
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+        assert_eq!(
+            rects,
+            [
+                "<rect x=\"0\" y=\"194\" width=\"1\" height=\"6\" fill=\"#000000\"/>",
+                "<rect x=\"1\" y=\"0\" width=\"99\" height=\"200\" fill=\"#ffffff\"/>",
+            ]
+        );
+    }
+
+    #[test]
     fn a_sunburst_is_rays_with_slivers_under_their_neighbours() {
         let black = Srgb8::new(0, 0, 0);
         let white = Srgb8::new(255, 255, 255);

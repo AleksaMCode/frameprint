@@ -35,8 +35,11 @@ pub struct Heights {
 
 impl Heights {
     /// The bars for `colours`: each one's Oklab lightness placed between the
-    /// 2nd and 98th percentiles of them all, from [`FLOOR`] to 1. When every
-    /// stripe is equally light, every bar is full height.
+    /// 2nd and 98th percentiles of them all, from [`FLOOR`] to 1. When the
+    /// two percentiles are the same lightness there is no range to scale by:
+    /// stripes at or above it are full height and darker ones (outliers
+    /// among stripes nearly all equally light) are at the floor. So when
+    /// every stripe is equally light, every bar is full height.
     pub fn new(colours: &[Srgb8]) -> Self {
         let lightness: Vec<f64> = colours.iter().map(|colour| colour.to_oklab().l).collect();
         let mut sorted = lightness.clone();
@@ -49,6 +52,8 @@ impl Heights {
             .map(|&light| {
                 if range > 0.0_f64 {
                     FLOOR + (1.0_f64 - FLOOR) * ((light - darkest) / range).clamp(0.0_f64, 1.0_f64)
+                } else if light < darkest {
+                    FLOOR
                 } else {
                     1.0_f64
                 }
@@ -301,6 +306,38 @@ mod tests {
         assert_eq!(heights.bars[1], 1.0);
         assert_eq!(heights.bars[99], 1.0);
         assert_eq!(heights.bars[0], FLOOR);
+    }
+
+    #[test]
+    fn a_dark_outlier_stays_at_the_floor_when_the_percentiles_meet() {
+        // One black stripe among 99 white: both percentiles are white, so
+        // there is no range to scale by, yet black must not stand full
+        // height.
+        let mut colours = vec![BLACK];
+        colours.extend([WHITE; 99]);
+        let heights = Heights::new(&colours);
+        assert!(close(heights.darkest, 1.0) && close(heights.brightest, 1.0));
+        assert_eq!(heights.bars[0], FLOOR);
+        assert!(heights.bars[1..].iter().all(|&bar| close(bar, 1.0)));
+        // A bright outlier is at or above the bound: full height, like the
+        // rest, as a flash beyond the range is.
+        let mut colours = vec![WHITE];
+        colours.extend([GREY; 99]);
+        assert!(
+            Heights::new(&colours)
+                .bars
+                .iter()
+                .all(|&bar| close(bar, 1.0))
+        );
+
+        // In the PNG, black is a 3-pixel bar at the bottom and white fills
+        // its columns.
+        let mut colours = vec![BLACK];
+        colours.extend([WHITE; 99]);
+        let image = skyline(&colours, 100, 100, false).unwrap();
+        assert_eq!(image.alpha(0, 50), Some(0));
+        assert_eq!(image.pixel(0, 99), Some(BLACK));
+        assert_eq!(image.alpha(1, 0), Some(255));
     }
 
     #[test]
