@@ -33,14 +33,15 @@ struct Args {
     output: Vec<PathBuf>,
 
     /// How the stripes are arranged: side by side (strip), as slices of a
-    /// circle, clockwise from 12 o'clock (wheel), or as rings of equal width
+    /// circle, clockwise from 12 o'clock (wheel), as rings of equal width
     /// like a tree's, from the centre outward (rings) or from the edge inward
-    /// (rings-in), coiled from the middle outward (spiral), or in rows of a
-    /// fixed length of time, read like text (grid).
+    /// (rings-in), as nested frames in the image's shape, outward (squares)
+    /// or inward (squares-in), coiled from the middle outward (spiral), or in
+    /// rows of a fixed length of time, read like text (grid).
     #[arg(
         long,
         default_value_t = Layout::Strip,
-        value_name = "strip|wheel|rings|rings-in|spiral|grid"
+        value_name = "strip|wheel|rings|rings-in|squares|squares-in|spiral|grid"
     )]
     layout: Layout,
 
@@ -268,14 +269,16 @@ impl Args {
         }
     }
 
-    /// Number of stripes: --stripes, or one per pixel of width; for rings,
-    /// one per pixel of radius (half the shorter side), as thinner rings
-    /// would only blend together. (A grid's default depends on the film's
+    /// Number of stripes: --stripes, or one per pixel of width; for rings
+    /// and squares, one per pixel of radius (half the shorter side), as
+    /// thinner rings would only blend together. (A grid's default depends on the film's
     /// length: see [`Args::grid_stripes`].)
     fn stripe_count(&self) -> u32 {
         let size = self.image_size();
         self.stripes.unwrap_or(match self.layout {
-            Layout::Rings { .. } => (size.width.min(size.height) / 2).max(1),
+            Layout::Rings { .. } | Layout::Squares { .. } => {
+                (size.width.min(size.height) / 2).max(1)
+            }
             _ => size.width,
         })
     }
@@ -836,6 +839,43 @@ mod tests {
         );
         let err = parse(&["film.mkv", "-o", "out.png", "--turns", "3"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
+    }
+
+    #[test]
+    fn squares_take_the_strips_size_with_one_frame_per_pixel_of_the_shorter_half() {
+        let squares = |layout: &str, extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", layout];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = squares("squares", &[]).unwrap();
+        assert_eq!(args.layout(), Layout::Squares { inward: false });
+        // They fill any shape, so they default to the strip's size.
+        assert_eq!(args.image_size(), Size::HD);
+        assert_eq!(args.stripe_count(), 540);
+        assert_eq!(
+            squares("squares", &["--size", "a3"])
+                .unwrap()
+                .stripe_count(),
+            1754
+        );
+        assert_eq!(
+            squares("squares", &["--stripes", "90"])
+                .unwrap()
+                .stripe_count(),
+            90
+        );
+        let inward = squares("squares-in", &[]).unwrap();
+        assert_eq!(inward.layout(), Layout::Squares { inward: true });
+        assert_eq!(inward.stripe_count(), 540);
+        // No hole, turns or row length.
+        for extra in [["--hole", "10"], ["--turns", "3"], ["--row-length", "5m"]] {
+            assert_eq!(
+                squares("squares-in", &extra).unwrap_err().kind(),
+                ErrorKind::ArgumentConflict,
+                "{extra:?}"
+            );
+        }
     }
 
     #[test]

@@ -31,6 +31,8 @@
     { value: "wheel", label: "Wheel · around a circle" },
     { value: "rings", label: "Rings · from the centre out" },
     { value: "rings-in", label: "Rings · from the edge in" },
+    { value: "squares", label: "Squares · from the centre out" },
+    { value: "squares-in", label: "Squares · from the edge in" },
     { value: "spiral", label: "Spiral · coiled from the centre" },
     { value: "grid", label: "Grid · rows read like text" },
   ];
@@ -95,8 +97,10 @@
     error: (message) => (error = message),
   });
 
-  // Round layouts are square; the strip and the grid take the size's shape.
-  const ratio = $derived(layout === "strip" || layout === "grid" ? (RATIOS[size] ?? 16 / 9) : 1);
+  // Round layouts are square; the strip, squares and the grid take the
+  // size's shape.
+  const FILLING: readonly Layout[] = ["strip", "squares", "squares-in", "grid"];
+  const ratio = $derived(FILLING.includes(layout) ? (RATIOS[size] ?? 16 / 9) : 1);
   const stripesValid = $derived(Number.isInteger(stripes) && stripes >= 1 && stripes <= 100_000);
 
   // Re-render when the video or a setting that changes the colours changes

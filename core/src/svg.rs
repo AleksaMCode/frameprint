@@ -38,6 +38,7 @@ pub fn draw(
         Layout::Strip => strip(colours, size),
         Layout::Wheel { hole } => wheel(colours, size, hole),
         Layout::Rings { inward } => rings(&ring_order(colours, inward), size),
+        Layout::Squares { inward } => squares(&ring_order(colours, inward), size),
         Layout::Spiral { turns } => spiral(colours, size, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, size, row_seconds),
     })
@@ -171,6 +172,34 @@ fn rings(colours: &[Srgb8], size: Size) -> String {
             svg,
             "<circle cx=\"{x}\" cy=\"{y}\" r=\"{}\" fill=\"{colour}\"/>",
             num(radius)
+        );
+    }
+    svg.push_str("</svg>\n");
+    svg
+}
+
+/// Squares: stripe `i` of `n` is the frame from `i / n` to `(i + 1) / n` of
+/// the way from the centre to the edge, in the canvas's shape, from the
+/// centre outward, as in the PNG (inward squares are passed in already
+/// reversed, see [`ring_order`]).
+///
+/// As with rings, each run of equal colours is a whole rectangle out to its
+/// outer edge, drawn from the outermost in, so each border is anti-aliased
+/// over the solid rectangle outside it.
+fn squares(colours: &[Srgb8], size: Size) -> String {
+    let (width, height) = (f64::from(size.width), f64::from(size.height));
+    let count = count_f64(colours.len());
+    let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
+    for (first, length, colour) in runs(colours).into_iter().rev() {
+        let share = count_f64(first + length) / count;
+        let (frame_width, frame_height) = (width * share, height * share);
+        let _ = writeln!(
+            svg,
+            "<rect x=\"{}\" y=\"{}\" width=\"{}\" height=\"{}\" fill=\"{colour}\"/>",
+            num((width - frame_width) / 2.0_f64),
+            num((height - frame_height) / 2.0_f64),
+            num(frame_width),
+            num(frame_height)
         );
     }
     svg.push_str("</svg>\n");
@@ -658,6 +687,58 @@ mod tests {
     }
 
     #[test]
+    fn squares_are_rectangles_in_the_canvas_shape_drawn_from_the_outside_in() {
+        let svg = draw(
+            &[RED, GREEN, GREEN, BLUE],
+            0,
+            Layout::Squares { inward: false },
+            screen(120, 100),
+        )
+        .unwrap();
+        assert_eq!(
+            svg,
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"100\" \
+             viewBox=\"0 0 120 100\">\n\
+             <rect x=\"0\" y=\"0\" width=\"120\" height=\"100\" fill=\"#0000ff\"/>\n\
+             <rect x=\"15\" y=\"12.5\" width=\"90\" height=\"75\" fill=\"#00ff00\"/>\n\
+             <rect x=\"45\" y=\"37.5\" width=\"30\" height=\"25\" fill=\"#ff0000\"/>\n\
+             </svg>\n"
+        );
+        // Inward, the first stripe is the outer frame.
+        let inward = draw(
+            &[RED, GREEN, GREEN, BLUE],
+            0,
+            Layout::Squares { inward: true },
+            screen(120, 100),
+        )
+        .unwrap();
+        assert!(
+            inward
+                .contains("<rect x=\"0\" y=\"0\" width=\"120\" height=\"100\" fill=\"#ff0000\"/>"),
+            "{inward}"
+        );
+        assert!(
+            inward.contains(
+                "<rect x=\"45\" y=\"37.5\" width=\"30\" height=\"25\" fill=\"#0000ff\"/>"
+            ),
+            "{inward}"
+        );
+        // One colour is one rectangle, the whole canvas.
+        let one = draw(
+            &[RED, RED],
+            0,
+            Layout::Squares { inward: false },
+            screen(40, 30),
+        )
+        .unwrap();
+        assert_eq!(one.matches("<rect").count(), 1, "{one}");
+        assert!(
+            one.contains("width=\"40\" height=\"30\" fill=\"#ff0000\""),
+            "{one}"
+        );
+    }
+
+    #[test]
     fn every_ring_is_visible_exactly_over_its_own_width() {
         // The colour at a fraction of the radius is that of the last disc
         // drawn that reaches past it, as the PNG's ring there.
@@ -809,7 +890,10 @@ mod tests {
             Layout::Wheel { hole: 0 },
             Layout::Rings { inward: false },
             Layout::Rings { inward: true },
+            Layout::Squares { inward: false },
+            Layout::Squares { inward: true },
             Layout::Spiral { turns: 5 },
+            Layout::Grid { row_seconds: 60 },
         ] {
             let err = draw(&[RED], 0, layout, size).unwrap_err();
             assert!(matches!(err, Error::InvalidDpi(0)), "{err:?}");

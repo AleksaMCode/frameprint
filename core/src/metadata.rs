@@ -126,6 +126,8 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
         Layout::Wheel { hole } => write!(text, " in a wheel with a {hole}% hole"),
         Layout::Rings { inward: false } => write!(text, " in rings from the centre outward"),
         Layout::Rings { inward: true } => write!(text, " in rings from the edge inward"),
+        Layout::Squares { inward: false } => write!(text, " in squares from the centre outward"),
+        Layout::Squares { inward: true } => write!(text, " in squares from the edge inward"),
         Layout::Spiral { turns: 1 } => write!(text, " in a spiral of 1 turn"),
         Layout::Spiral { turns } => write!(text, " in a spiral of {turns} turns"),
         Layout::Grid { row_seconds } => write!(
@@ -233,6 +235,14 @@ mod tests {
         assert!(
             describe(Layout::Rings { inward: true })
                 .contains("1 stripe in rings from the edge inward, each")
+        );
+        assert!(
+            describe(Layout::Squares { inward: false })
+                .contains("1 stripe in squares from the centre outward, each")
+        );
+        assert!(
+            describe(Layout::Squares { inward: true })
+                .contains("1 stripe in squares from the edge inward, each")
         );
         assert!(describe(Layout::Spiral { turns: 5 }).contains(" in a spiral of 5 turns, each"));
         assert!(describe(Layout::Spiral { turns: 1 }).contains(" in a spiral of 1 turn, each"));

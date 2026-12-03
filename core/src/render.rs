@@ -3,6 +3,7 @@
 mod grid;
 mod rings;
 mod spiral;
+mod squares;
 mod wheel;
 
 use std::fmt;
@@ -18,6 +19,7 @@ pub use grid::{
 };
 pub use rings::{ring_order, rings};
 pub use spiral::{DEFAULT_TURNS, MAX_TURNS, Spiral, spiral};
+pub use squares::squares;
 pub use wheel::{Geometry, MAX_HOLE, wheel};
 
 /// Largest accepted image side, in pixels (A2 at 300 DPI is 7016).
@@ -82,6 +84,13 @@ pub enum Layout {
         /// Time runs from the rim in to the centre.
         inward: bool,
     },
+    /// Nested frames of equal width, like the rings but square and
+    /// following the canvas's shape: the first stripe in the middle and the
+    /// last at the edge, or the other way round when `inward`.
+    Squares {
+        /// Time runs from the edge in to the centre.
+        inward: bool,
+    },
     /// The strip coiled into a spiral, from the middle at 12 o'clock
     /// clockwise outward.
     Spiral {
@@ -100,7 +109,7 @@ impl Layout {
     /// True for the layouts drawn in a circle (a wheel, rings or a spiral),
     /// which default to a square image.
     pub const fn is_round(self) -> bool {
-        !matches!(self, Self::Strip | Self::Grid { .. })
+        !matches!(self, Self::Strip | Self::Squares { .. } | Self::Grid { .. })
     }
 }
 
@@ -108,7 +117,8 @@ impl FromStr for Layout {
     type Err = String;
 
     /// Parses `strip`, `wheel` (without a hole), `rings` (from the centre
-    /// outward), `rings-in` (from the rim inward), `spiral` (of
+    /// outward), `rings-in` (from the rim inward), `squares` and
+    /// `squares-in` (the same, square), `spiral` (of
     /// [`DEFAULT_TURNS`] turns) or `grid` (in rows of
     /// [`DEFAULT_ROW_SECONDS`]), in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
@@ -117,6 +127,8 @@ impl FromStr for Layout {
             "wheel" => Ok(Self::Wheel { hole: 0 }),
             "rings" => Ok(Self::Rings { inward: false }),
             "rings-in" => Ok(Self::Rings { inward: true }),
+            "squares" => Ok(Self::Squares { inward: false }),
+            "squares-in" => Ok(Self::Squares { inward: true }),
             "spiral" => Ok(Self::Spiral {
                 turns: DEFAULT_TURNS,
             }),
@@ -124,7 +136,7 @@ impl FromStr for Layout {
                 row_seconds: DEFAULT_ROW_SECONDS,
             }),
             _ => Err(format!(
-                "expected strip, wheel, rings, rings-in, spiral or grid, got {text:?}"
+                "expected strip, wheel, rings, rings-in, squares, squares-in, spiral or grid, got {text:?}"
             )),
         }
     }
@@ -137,6 +149,8 @@ impl fmt::Display for Layout {
             Self::Wheel { .. } => f.write_str("wheel"),
             Self::Rings { inward: false } => f.write_str("rings"),
             Self::Rings { inward: true } => f.write_str("rings-in"),
+            Self::Squares { inward: false } => f.write_str("squares"),
+            Self::Squares { inward: true } => f.write_str("squares-in"),
             Self::Spiral { .. } => f.write_str("spiral"),
             Self::Grid { .. } => f.write_str("grid"),
         }
@@ -507,6 +521,7 @@ pub fn draw(
         Layout::Strip => strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
         Layout::Rings { inward } => rings(colours, width, height, inward),
+        Layout::Squares { inward } => squares(colours, width, height, inward),
         Layout::Spiral { turns } => spiral(colours, width, height, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, width, height, row_seconds),
     }
@@ -633,12 +648,19 @@ mod tests {
             "GRID".parse::<Layout>(),
             Ok(Layout::Grid { row_seconds: 300 })
         );
+        assert_eq!(
+            "Squares-IN".parse::<Layout>(),
+            Ok(Layout::Squares { inward: true })
+        );
+        assert_eq!(Layout::Squares { inward: false }.to_string(), "squares");
+        assert_eq!(Layout::Squares { inward: true }.to_string(), "squares-in");
+        assert!(!Layout::Squares { inward: false }.is_round());
         assert_eq!(Layout::Grid { row_seconds: 60 }.to_string(), "grid");
         assert!(!Layout::Grid { row_seconds: 60 }.is_round());
         let err = "hexagon".parse::<Layout>().unwrap_err();
         assert_eq!(
             err,
-            "expected strip, wheel, rings, rings-in, spiral or grid, got \"hexagon\""
+            "expected strip, wheel, rings, rings-in, squares, squares-in, spiral or grid, got \"hexagon\""
         );
         assert_eq!(Layout::Spiral { turns: 9 }.to_string(), "spiral");
         assert!(Layout::Spiral { turns: 9 }.is_round());
@@ -652,6 +674,8 @@ mod tests {
             Layout::Wheel { hole: 0 },
             Layout::Rings { inward: false },
             Layout::Rings { inward: true },
+            Layout::Squares { inward: false },
+            Layout::Squares { inward: true },
             Layout::Spiral { turns: 5 },
             Layout::Grid { row_seconds: 300 },
         ] {
@@ -678,6 +702,10 @@ mod tests {
         assert_eq!(
             draw(&colours, 0, Layout::Rings { inward: true }, 9, 9).unwrap(),
             rings(&colours, 9, 9, true).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 0, Layout::Squares { inward: true }, 9, 5).unwrap(),
+            squares(&colours, 9, 5, true).unwrap()
         );
         assert_eq!(
             draw(&colours, 0, Layout::Spiral { turns: 2 }, 30, 30).unwrap(),

@@ -183,6 +183,10 @@ pub enum LayoutChoice {
     Rings,
     /// Rings from the edge inward.
     RingsIn,
+    /// Nested frames from the centre outward.
+    Squares,
+    /// Nested frames from the edge inward.
+    SquaresIn,
     /// The strip coiled into a spiral.
     Spiral,
     /// Rows of a fixed length of time.
@@ -252,6 +256,8 @@ impl SaveRequest {
             LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
             LayoutChoice::Rings => Layout::Rings { inward: false },
             LayoutChoice::RingsIn => Layout::Rings { inward: true },
+            LayoutChoice::Squares => Layout::Squares { inward: false },
+            LayoutChoice::SquaresIn => Layout::Squares { inward: true },
             LayoutChoice::Spiral => Layout::Spiral { turns: self.turns },
             LayoutChoice::Grid => Layout::Grid {
                 row_seconds: self.row_seconds,
@@ -431,6 +437,15 @@ mod tests {
             inward.style().unwrap(),
             (Layout::Rings { inward: true }, Size::HD)
         );
+        for (name, inward) in [("squares", false), ("squares-in", true)] {
+            let squares = save(
+                json!({"path": "a.png", "layout": name, "hole": 0, "turns": 5, "rowSeconds": 300, "size": "a3"}),
+            );
+            assert_eq!(
+                squares.style().unwrap(),
+                (Layout::Squares { inward }, Size::A3)
+            );
+        }
         let spiral = save(
             json!({"path": "a.svg", "layout": "spiral", "hole": 20, "turns": 12, "rowSeconds": 300, "size": "a2"}),
         );

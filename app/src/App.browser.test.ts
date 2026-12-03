@@ -258,6 +258,21 @@ describe("the main window", () => {
     expect(pixelAt(0.5, 0.1)).toEqual([255, 0, 0, 255]);
     expect(shape()).toBe(1);
 
+    // Squares fill the size's shape: red in the middle frame, which is as
+    // wide as the canvas is, blue around it, nothing transparent.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("squares");
+    await expect.poll(shape).toBe(1.78);
+    await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.3, 0.5)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.5, 0.1)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0.1, 0.5)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0, 0)).toEqual([0, 0, 255, 255]);
+    await expect.element(page.getByLabelText(/Hole/)).not.toBeInTheDocument();
+    // From the edge in: the other way round.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("squares-in");
+    await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0, 0)).toEqual([255, 0, 0, 255]);
+
     // A spiral of 5 turns (pitch a twelfth of the side): straight down, the
     // first coil is red and the last blue; straight up past its end, clear.
     await page.getByRole("combobox", { name: "Shape" }).selectOptions("spiral");
@@ -554,6 +569,8 @@ describe("the main window", () => {
       ["wheel", "Wheel · around a circle"],
       ["rings", "Rings · from the centre out"],
       ["rings-in", "Rings · from the edge in"],
+      ["squares", "Squares · from the centre out"],
+      ["squares-in", "Squares · from the edge in"],
       ["spiral", "Spiral · coiled from the centre"],
       ["grid", "Grid · rows read like text"],
     ]);

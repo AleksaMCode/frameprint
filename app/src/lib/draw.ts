@@ -2,7 +2,8 @@
 // strip column x shows stripe floor(x × n / width); wheel slice i covers
 // i / n to (i + 1) / n of a turn, clockwise from 12 o'clock; ring i covers
 // i / n to (i + 1) / n of the radius, from the centre outward (or, for
-// rings-in, from the rim inward); a spiral's stripes each cover the same
+// rings-in, from the rim inward), and squares the same as frames in the
+// canvas's shape; a spiral's stripes each cover the same
 // length of its band, which coils clockwise outward from 12 o'clock; a
 // grid's rows each hold the same length of time, read like text.
 
@@ -20,7 +21,8 @@ export interface Piece {
   colour: string;
 }
 
-export type Layout = "strip" | "wheel" | "rings" | "rings-in" | "spiral" | "grid";
+export type Layout =
+  "strip" | "wheel" | "rings" | "rings-in" | "squares" | "squares-in" | "spiral" | "grid";
 
 /** The settings that only some layouts use. */
 export interface Shape {
@@ -202,6 +204,21 @@ export function drawRings(context: CanvasRenderingContext2D, colours: readonly s
 }
 
 /**
+ * Draws `colours` as nested frames in the canvas's shape, filling it, the
+ * first stripe in the middle: each run of equal colours is a rectangle out
+ * to its outer edge, outermost first, as the SVG's (see `ringDiscs`).
+ */
+export function drawSquares(context: CanvasRenderingContext2D, colours: readonly string[]): void {
+  const { width, height } = context.canvas;
+  context.clearRect(0, 0, width, height);
+  for (const frame of ringDiscs(colours)) {
+    const [frameWidth, frameHeight] = [width * frame.radius, height * frame.radius];
+    context.fillStyle = frame.colour;
+    context.fillRect((width - frameWidth) / 2, (height - frameHeight) / 2, frameWidth, frameHeight);
+  }
+}
+
+/**
  * Draws `colours` as a spiral of `turns` turns centred on the canvas, as
  * large as fits, from the middle at 12 o'clock clockwise outward, with a
  * gap between coils. The rest stays transparent.
@@ -306,6 +323,12 @@ export function draw(
       break;
     case "rings-in":
       drawRings(context, [...colours].reverse());
+      break;
+    case "squares":
+      drawSquares(context, colours);
+      break;
+    case "squares-in":
+      drawSquares(context, [...colours].reverse());
       break;
     case "strip":
       drawStrip(context, colours);

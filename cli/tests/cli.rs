@@ -166,7 +166,7 @@ fn help_flag_prints_usage() {
     assert!(text.contains("Usage: frameprint-cli"), "{text}");
     assert!(text.contains("--output <FILE>"), "{text}");
     assert!(
-        text.contains("--layout <strip|wheel|rings|rings-in|spiral|grid>"),
+        text.contains("--layout <strip|wheel|rings|rings-in|squares|squares-in|spiral|grid>"),
         "{text}"
     );
     assert!(text.contains("--turns <1-50>"), "{text}");
@@ -1173,6 +1173,70 @@ fn spiral_png_and_svg_match_golden_files() {
         "{}",
         stdout(&output)
     );
+}
+
+#[test]
+fn inward_squares_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // A wide image: the frames are wide too. Half the shorter side gives
+    // 12 stripes, the first second (red) the outer frames.
+    let clip = red_blue_lossless(&tools, "squares-in.mkv");
+    let (output, files) = tools.outputs(
+        &clip,
+        &["squares-in.png", "squares-in.svg"],
+        &["--layout", "squares-in", "--size", "32x24", "--crop", "off"],
+    );
+    // Every pixel is covered, so the PNG has no alpha channel.
+    let (width, height, pixels) = decode(&files[0]);
+    assert_eq!((width, height), (32, 24));
+    let at = |x: usize, y: usize| pixels[y * 32 + x];
+    let (red, blue) = (Srgb8::new(255, 0, 0), Srgb8::new(0, 0, 255));
+    // Blue fills the middle 16 x 12, red the frame around it.
+    assert_eq!(at(16, 12), blue);
+    assert_eq!(at(8, 6), blue);
+    assert_eq!(at(23, 17), blue);
+    assert_eq!(at(7, 12), red);
+    assert_eq!(at(16, 5), red);
+    assert_eq!(at(0, 0), red);
+    assert_eq!(at(31, 23), red);
+    assert_golden("red-blue-squares-in-32x24.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+    assert_eq!(
+        rects,
+        [
+            "<rect x=\"0\" y=\"0\" width=\"32\" height=\"24\" fill=\"#ff0000\"/>",
+            "<rect x=\"8\" y=\"6\" width=\"16\" height=\"12\" fill=\"#0000ff\"/>",
+        ]
+    );
+    assert!(
+        svg.contains("12 stripes in squares from the edge inward"),
+        "{svg}"
+    );
+    assert_golden("red-blue-squares-in-32x24.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(squares-in, 32x24, 12 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn test_pattern_squares_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // More frames than pixels of the shorter half on an odd size, so thin
+    // frames are mixed and borders fall inside pixels.
+    let clip = test_pattern(&tools);
+    let (_, files) = tools.outputs(
+        &clip,
+        &["pattern.png", "pattern.svg"],
+        &["--layout", "squares", "--size", "61x47", "--stripes", "50"],
+    );
+    let (width, height, _) = decode(&files[0]);
+    assert_eq!((width, height), (61, 47));
+    assert_golden("testsrc2-squares-61x47.png", &files[0]);
+    assert_golden("testsrc2-squares-61x47.svg", &files[1]);
 }
 
 #[test]
