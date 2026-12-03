@@ -40,16 +40,17 @@ struct Args {
     /// or inward (squares-in), coiled from the middle outward (spiral), in
     /// rows of a fixed length of time, read like text (grid), or as bars as
     /// tall as each stripe is light, scaled to the film, standing on the
-    /// bottom (skyline) or mirrored about the middle (waveform).
+    /// bottom (skyline) or mirrored about the middle (waveform), or as rays
+    /// around a circle reaching as far (sunburst).
     #[arg(
         long,
         default_value_t = Layout::Strip,
-        value_name = "strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform"
+        value_name = "strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform|sunburst"
     )]
     layout: Layout,
 
-    /// Size of the hole in the middle of a wheel, as a percentage of its
-    /// diameter [default: 0]
+    /// Size of the hole in the middle of a wheel or sunburst, as a percentage
+    /// of its diameter [default: 0 for a wheel, 20 for a sunburst]
     #[arg(long, value_name = "0-90", value_parser = clap::value_parser!(u8).range(0..=i64::from(render::MAX_HOLE)))]
     hole: Option<u8>,
 
@@ -199,10 +200,15 @@ fn parse_args(
             ));
         }
     }
-    if parsed.hole.is_some() && !matches!(parsed.layout, Layout::Wheel { .. }) {
+    if parsed.hole.is_some()
+        && !matches!(
+            parsed.layout,
+            Layout::Wheel { .. } | Layout::Sunburst { .. }
+        )
+    {
         return Err(Args::command().error(
             ErrorKind::ArgumentConflict,
-            "--hole only applies to --layout wheel",
+            "--hole only applies to --layout wheel or sunburst",
         ));
     }
     if parsed.turns.is_some() && !matches!(parsed.layout, Layout::Spiral { .. }) {
@@ -265,12 +271,15 @@ impl Args {
         }
     }
 
-    /// The layout, with the wheel's hole from --hole and the spiral's turns
-    /// from --turns.
+    /// The layout, with the wheel's and sunburst's hole from --hole, the
+    /// spiral's turns from --turns and the grid's rows from --row-length.
     fn layout(&self) -> Layout {
         match self.layout {
             Layout::Wheel { .. } => Layout::Wheel {
                 hole: self.hole.unwrap_or(0),
+            },
+            Layout::Sunburst { .. } => Layout::Sunburst {
+                hole: self.hole.unwrap_or(render::DEFAULT_SUNBURST_HOLE),
             },
             Layout::Spiral { .. } => Layout::Spiral {
                 turns: self.turns.unwrap_or(render::DEFAULT_TURNS),
@@ -786,7 +795,8 @@ mod tests {
         let err = parse(&["film.mkv", "-o", "out.png", "--hole", "20"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
         assert!(
-            err.to_string().contains("only applies to --layout wheel"),
+            err.to_string()
+                .contains("only applies to --layout wheel or sunburst"),
             "{err}"
         );
         let err = parse(&["film.mkv", "-o", "out.png", "--layout", "hexagon"]).unwrap_err();
@@ -905,6 +915,31 @@ mod tests {
     }
 
     #[test]
+    fn a_sunburst_is_square_with_a_hole_of_20_by_default() {
+        let sunburst = |extra: &[&str]| {
+            let mut args = vec!["film.mkv", "-o", "out.png", "--layout", "sunburst"];
+            args.extend_from_slice(extra);
+            parse(&args)
+        };
+        let args = sunburst(&[]).unwrap();
+        assert_eq!(args.layout(), Layout::Sunburst { hole: 20 });
+        assert_eq!(args.image_size().width, 1080);
+        assert_eq!(args.image_size().height, 1080);
+        assert_eq!(args.stripe_count(), 1080);
+        assert_eq!(
+            sunburst(&["--hole", "0"]).unwrap().layout(),
+            Layout::Sunburst { hole: 0 }
+        );
+        for extra in [["--turns", "3"], ["--row-length", "5m"]] {
+            assert_eq!(
+                sunburst(&extra).unwrap_err().kind(),
+                ErrorKind::ArgumentConflict,
+                "{extra:?}"
+            );
+        }
+    }
+
+    #[test]
     fn skylines_take_the_strips_size_and_stripe_count() {
         let skyline = |layout: &str, extra: &[&str]| {
             let mut args = vec!["film.mkv", "-o", "out.png", "--layout", layout];
@@ -1013,7 +1048,8 @@ mod tests {
         let err = rings(&["--hole", "20"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);
         assert!(
-            err.to_string().contains("only applies to --layout wheel"),
+            err.to_string()
+                .contains("only applies to --layout wheel or sunburst"),
             "{err}"
         );
     }

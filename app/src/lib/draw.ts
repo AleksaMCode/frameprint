@@ -7,7 +7,8 @@
 // length of its band, which coils clockwise outward from 12 o'clock; a
 // grid's rows each hold the same length of time, read like text; a skyline
 // is the strip with each stripe a bar as tall as it is light, scaled to the
-// film, standing on the bottom or (waveform) mirrored about the middle.
+// film, standing on the bottom or (waveform) mirrored about the middle; a
+// sunburst bends it around a circle, one ray per stripe, like wheel slices.
 
 /** A run of equal neighbouring stripes. */
 export interface Run {
@@ -33,7 +34,8 @@ export type Layout =
   | "spiral"
   | "grid"
   | "skyline"
-  | "waveform";
+  | "waveform"
+  | "sunburst";
 
 /** The settings that only some layouts use. */
 export interface Shape {
@@ -216,6 +218,71 @@ export function drawSkyline(
     }
   }
   context.putImageData(image, 0, 0);
+}
+
+/** A sunburst ray to paint: a slice, `reach` of the way from hole to rim. */
+export interface Ray extends Piece {
+  reach: number;
+}
+
+/**
+ * The rays to paint for a sunburst, in order, as the SVG draws them: each
+ * run exactly, then a sliver under the first half of the next run, only as
+ * long as the shorter of the two, so it never shows past the next ray's tip;
+ * the next run is painted after it, exactly. The last run's sliver passes 12
+ * o'clock, so the first run is painted once more.
+ */
+export function sunburstRays(colours: readonly string[]): Ray[] {
+  const all = runs(colours);
+  const n = colours.length;
+  const heights = skylineHeights(colours);
+  const reach = (run: Run): number => heights[run.first] ?? 1;
+  const rays = all.flatMap((run, index) => {
+    const next = all[(index + 1) % all.length] ?? run;
+    const end = (run.first + run.length) / n;
+    return [
+      { start: run.first / n, end, reach: reach(run), colour: run.colour },
+      {
+        start: end,
+        end: end + next.length / n / 2,
+        reach: Math.min(reach(run), reach(next)),
+        colour: run.colour,
+      },
+    ];
+  });
+  const first = all[0];
+  if (first !== undefined) {
+    rays.push({ start: 0, end: first.length / n, reach: reach(first), colour: first.colour });
+  }
+  return rays;
+}
+
+/**
+ * Draws `colours` as a sunburst centred on the canvas, as large as fits,
+ * with a hole of `hole` percent of the diameter: a ray per stripe, clockwise
+ * from 12 o'clock, as far from the hole as the stripe is light (see
+ * `skylineHeights`). The rest stays transparent.
+ */
+export function drawSunburst(
+  context: CanvasRenderingContext2D,
+  colours: readonly string[],
+  hole: number,
+): void {
+  const { width, height } = context.canvas;
+  context.clearRect(0, 0, width, height);
+  const x = width / 2;
+  const y = height / 2;
+  const outer = Math.min(width, height) / 2;
+  const inner = (outer * hole) / 100;
+  const angle = (turn: number): number => (turn - 0.25) * 2 * Math.PI;
+  for (const ray of sunburstRays(colours)) {
+    context.beginPath();
+    context.arc(x, y, inner + ray.reach * (outer - inner), angle(ray.start), angle(ray.end));
+    context.arc(x, y, inner, angle(ray.end), angle(ray.start), true);
+    context.closePath();
+    context.fillStyle = ray.colour;
+    context.fill("evenodd");
+  }
 }
 
 /** Draws `colours` as a strip filling the canvas, crisp at every column. */
@@ -417,6 +484,9 @@ export function draw(
       break;
     case "waveform":
       drawSkyline(context, colours, true);
+      break;
+    case "sunburst":
+      drawSunburst(context, colours, shape.hole);
       break;
     case "strip":
       drawStrip(context, colours);

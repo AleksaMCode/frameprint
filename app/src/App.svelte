@@ -37,6 +37,7 @@
     { value: "grid", label: "Grid · rows read like text" },
     { value: "skyline", label: "Skyline · bars as tall as they're light" },
     { value: "waveform", label: "Waveform · the skyline mirrored" },
+    { value: "sunburst", label: "Sunburst · the skyline around a circle" },
   ];
 
   const ROW_LENGTHS = [
@@ -332,7 +333,7 @@
           {/each}
         </select>
       </label>
-      {#if layout === "wheel"}
+      {#if layout === "wheel" || layout === "sunburst"}
         <label for="hole">
           Hole <output>{hole}%</output>
           <input id="hole" type="range" min="0" max="90" step="1" bind:value={hole} />

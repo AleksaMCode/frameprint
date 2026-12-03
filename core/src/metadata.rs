@@ -143,14 +143,19 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
             " in a grid of {} rows",
             crate::render::describe_row_length(row_seconds)
         ),
-        Layout::Skyline { mirrored } => {
+        Layout::Skyline { .. } | Layout::Sunburst { .. } => {
             let heights = crate::render::Heights::new(&barcode.colours);
+            let shape = match layout {
+                Layout::Skyline { mirrored: false } => "a skyline".to_owned(),
+                Layout::Skyline { mirrored: true } => "a waveform".to_owned(),
+                Layout::Sunburst { hole: 0 } => "a sunburst".to_owned(),
+                Layout::Sunburst { hole } => format!("a sunburst with a {hole}% hole"),
+                _ => String::new(),
+            };
             write!(
                 text,
-                " in a {}, heights scaled to the film's lightness ({:.2} to {:.2})",
-                if mirrored { "waveform" } else { "skyline" },
-                heights.darkest,
-                heights.brightest
+                " in {shape}, heights scaled to the film's lightness ({:.2} to {:.2})",
+                heights.darkest, heights.brightest
             )
         }
     };
@@ -296,6 +301,13 @@ mod tests {
         assert!(
             describe(Layout::Skyline { mirrored: true })
                 .contains(" in a waveform, heights scaled to the film's lightness (")
+        );
+        assert!(describe(Layout::Sunburst { hole: 20 }).contains(
+            "1 stripe in a sunburst with a 20% hole, heights scaled to the film's lightness (0.08 to 0.08), each"
+        ));
+        assert!(
+            describe(Layout::Sunburst { hole: 0 })
+                .contains(" in a sunburst, heights scaled to the film's lightness (")
         );
         assert!(describe(Layout::Spiral { turns: 1 }).contains(" in a spiral of 1 turn, each"));
         assert!(

@@ -5,6 +5,7 @@ mod rings;
 mod skyline;
 mod spiral;
 mod squares;
+mod sunburst;
 mod wheel;
 
 use std::fmt;
@@ -22,6 +23,7 @@ pub use rings::{ring_order, rings};
 pub use skyline::{FLOOR, Heights, skyline};
 pub use spiral::{DEFAULT_TURNS, MAX_TURNS, Spiral, spiral};
 pub use squares::squares;
+pub use sunburst::{DEFAULT_SUNBURST_HOLE, sunburst};
 pub use wheel::{Geometry, MAX_HOLE, wheel};
 
 /// Largest accepted image side, in pixels (A2 at 300 DPI is 7016).
@@ -113,10 +115,18 @@ pub enum Layout {
         /// Bars are centred on the middle line (a waveform).
         mirrored: bool,
     },
+    /// The skyline bent around a circle: a ray per stripe, clockwise from 12
+    /// o'clock, reaching from the hole as far as the stripe is light.
+    Sunburst {
+        /// Size of the hole in the middle, as a percentage of the diameter
+        /// (0 to [`MAX_HOLE`]).
+        hole: u8,
+    },
 }
 
 impl Layout {
-    /// True for the layouts drawn in a circle (a wheel, rings or a spiral),
+    /// True for the layouts drawn in a circle (a wheel, rings, a spiral or a
+    /// sunburst),
     /// which default to a square image.
     pub const fn is_round(self) -> bool {
         !matches!(
@@ -133,7 +143,8 @@ impl FromStr for Layout {
     /// outward), `rings-in` (from the rim inward), `squares` and
     /// `squares-in` (the same, square), `spiral` (of
     /// [`DEFAULT_TURNS`] turns), `grid` (in rows of
-    /// [`DEFAULT_ROW_SECONDS`]), `skyline` or `waveform`, in any case.
+    /// [`DEFAULT_ROW_SECONDS`]), `skyline`, `waveform` or `sunburst` (with a
+    /// hole of [`DEFAULT_SUNBURST_HOLE`]), in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
@@ -150,8 +161,11 @@ impl FromStr for Layout {
             }),
             "skyline" => Ok(Self::Skyline { mirrored: false }),
             "waveform" => Ok(Self::Skyline { mirrored: true }),
+            "sunburst" => Ok(Self::Sunburst {
+                hole: DEFAULT_SUNBURST_HOLE,
+            }),
             _ => Err(format!(
-                "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline or waveform, got {text:?}"
+                "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got {text:?}"
             )),
         }
     }
@@ -170,6 +184,7 @@ impl fmt::Display for Layout {
             Self::Grid { .. } => f.write_str("grid"),
             Self::Skyline { mirrored: false } => f.write_str("skyline"),
             Self::Skyline { mirrored: true } => f.write_str("waveform"),
+            Self::Sunburst { .. } => f.write_str("sunburst"),
         }
     }
 }
@@ -542,6 +557,7 @@ pub fn draw(
         Layout::Spiral { turns } => spiral(colours, width, height, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, width, height, row_seconds),
         Layout::Skyline { mirrored } => skyline(colours, width, height, mirrored),
+        Layout::Sunburst { hole } => sunburst(colours, width, height, hole),
     }
 }
 
@@ -678,7 +694,7 @@ mod tests {
         let err = "hexagon".parse::<Layout>().unwrap_err();
         assert_eq!(
             err,
-            "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline or waveform, got \"hexagon\""
+            "expected strip, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got \"hexagon\""
         );
         assert_eq!(Layout::Spiral { turns: 9 }.to_string(), "spiral");
         assert!(Layout::Spiral { turns: 9 }.is_round());
@@ -698,6 +714,7 @@ mod tests {
             Layout::Grid { row_seconds: 300 },
             Layout::Skyline { mirrored: false },
             Layout::Skyline { mirrored: true },
+            Layout::Sunburst { hole: 20 },
         ] {
             assert_eq!(layout.to_string().parse::<Layout>(), Ok(layout));
         }
@@ -714,6 +731,8 @@ mod tests {
             Ok(Layout::Skyline { mirrored: true })
         );
         assert!(!Layout::Skyline { mirrored: true }.is_round());
+        assert!(Layout::Sunburst { hole: 0 }.is_round());
+        assert_eq!(Layout::Sunburst { hole: 45 }.to_string(), "sunburst");
     }
 
     #[test]
@@ -748,6 +767,10 @@ mod tests {
         assert_eq!(
             draw(&colours, 0, Layout::Skyline { mirrored: true }, 8, 6).unwrap(),
             skyline(&colours, 8, 6, true).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 0, Layout::Sunburst { hole: 30 }, 20, 20).unwrap(),
+            sunburst(&colours, 20, 20, 30).unwrap()
         );
     }
 

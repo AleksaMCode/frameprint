@@ -46,10 +46,16 @@ impl Geometry {
         }
     }
 
+    /// The radius `share` of the way from the hole (or the centre) to the
+    /// rim: where a sunburst's ray of that height ends.
+    pub fn reach(&self, share: f64) -> f64 {
+        self.inner + share * (self.outer - self.inner)
+    }
+
     /// Where the point (`x`, `y`) falls: its distance from the centre and its
     /// position around the wheel as a fraction of a turn, from 0 at 12
     /// o'clock increasing clockwise, below 1.
-    fn polar(&self, x: f64, y: f64) -> (f64, f64) {
+    pub(super) fn polar(&self, x: f64, y: f64) -> (f64, f64) {
         let dx = x - self.centre_x;
         let up = self.centre_y - y;
         let radius = (dx * dx + up * up).sqrt();

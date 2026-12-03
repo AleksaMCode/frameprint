@@ -167,7 +167,7 @@ fn help_flag_prints_usage() {
     assert!(text.contains("--output <FILE>"), "{text}");
     assert!(
         text.contains(
-            "--layout <strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform>"
+            "--layout <strip|wheel|rings|rings-in|squares|squares-in|spiral|grid|skyline|waveform|sunburst>"
         ),
         "{text}"
     );
@@ -1408,6 +1408,59 @@ fn skyline_png_and_svg_match_golden_files() {
     assert_golden("four-colours-skyline-40x100.svg", &files[1]);
     assert!(
         stdout(&output).contains("(skyline, 40x100, 4 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn sunburst_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    // Red, lime, blue and white, a quarter turn each clockwise from 12
+    // o'clock. The hole has a radius of 6 and the rim 30: white (the
+    // brightest, top left) reaches the rim, lime (bottom right) 24.3, red
+    // (top right) 14.2, and blue (the darkest, bottom left) only 6.72, under
+    // a pixel past the hole.
+    let clip = four_colours(&tools);
+    let (output, files) = tools.outputs(
+        &clip,
+        &["sunburst.png", "sunburst.svg"],
+        &[
+            "--layout",
+            "sunburst",
+            "--size",
+            "60x60",
+            "--stripes",
+            "4",
+            "--crop",
+            "off",
+        ],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (60, 60));
+    let at = |x: usize, y: usize| pixels[y * 60 + x];
+    // Pixels about 20 from the centre, in the middle of each quarter.
+    assert_eq!(at(10, 10), [255, 255, 255, 255], "white");
+    assert_eq!(at(44, 44), [0, 255, 0, 255], "lime");
+    assert_eq!(at(44, 15)[3], 0, "past red's tip");
+    assert_eq!(at(39, 20), [255, 0, 0, 255], "red, nearer the middle");
+    assert_eq!(at(20, 40)[3], 0, "past blue's tip");
+    let blue = at(25, 34);
+    assert!(blue[2] == 255 && blue[3] > 0 && blue[3] < 255, "{blue:?}");
+    assert_eq!(at(30, 30)[3], 0, "the hole");
+    assert_eq!(at(0, 0)[3], 0, "outside the rim");
+    assert_golden("four-colours-sunburst-60x60.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    assert!(
+        svg.contains(
+            "4 stripes in a sunburst with a 20% hole, heights scaled to the film's lightness (0.45 to 1.00)"
+        ),
+        "{svg}"
+    );
+    assert_golden("four-colours-sunburst-60x60.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(sunburst, 60x60, 4 stripes, no crop)"),
         "{}",
         stdout(&output)
     );

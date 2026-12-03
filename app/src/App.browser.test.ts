@@ -293,6 +293,20 @@ describe("the main window", () => {
     expect(pixelAt(0.75, 0.995)[3]).toBe(0);
     expect(pixelAt(0.25, 0.995)).toEqual([255, 0, 0, 255]);
 
+    // A sunburst is square, with the hole slider: red (the lighter, right
+    // half) reaches the rim; blue only just past the hole (20%).
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("sunburst");
+    await expect.element(page.getByLabelText(/Hole/)).toBeVisible();
+    await expect.poll(shape).toBe(1);
+    await expect.poll(() => pixelAt(0.97, 0.5)).toEqual([255, 0, 0, 255]);
+    expect(pixelAt(0.03, 0.5)[3]).toBe(0);
+    expect(pixelAt(0.5, 0.5)[3]).toBe(0);
+    expect(pixelAt(0.39, 0.5)).toEqual([0, 0, 255, 255]);
+    // No hole: blue starts at the middle.
+    slide(page.getByRole("slider", { name: "Hole" }).element(), 0);
+    await expect.poll(() => pixelAt(0.49, 0.5)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0.39, 0.5)[3]).toBe(0);
+
     // A spiral of 5 turns (pitch a twelfth of the side): straight down, the
     // first coil is red and the last blue; straight up past its end, clear.
     await page.getByRole("combobox", { name: "Shape" }).selectOptions("spiral");
@@ -692,6 +706,7 @@ describe("the main window", () => {
       ["grid", "Grid · rows read like text"],
       ["skyline", "Skyline · bars as tall as they're light"],
       ["waveform", "Waveform · the skyline mirrored"],
+      ["sunburst", "Sunburst · the skyline around a circle"],
     ]);
 
     // Tab from the colour settings lands on it, then on the closed Advanced

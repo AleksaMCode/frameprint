@@ -42,6 +42,7 @@ pub fn draw(
         Layout::Spiral { turns } => spiral(colours, size, turns),
         Layout::Grid { row_seconds } => grid(colours, duration_ms, size, row_seconds),
         Layout::Skyline { mirrored } => skyline(colours, size, mirrored),
+        Layout::Sunburst { hole } => sunburst(colours, size, hole),
     })
 }
 
@@ -186,6 +187,62 @@ fn wheel(colours: &[Srgb8], size: Size, hole: u8) -> String {
         }
     }
     svg.push_str("</svg>\n");
+    svg
+}
+
+/// A sunburst: stripe `i` of `n` is the ray from `i / n` to `(i + 1) / n`
+/// of a turn, clockwise from 12 o'clock, from the hole out to
+/// [`Geometry::reach`] of its height, as in the PNG.
+///
+/// As in a wheel, every border needs solid colour underneath. Each run is
+/// drawn exactly, then a sliver reaching forward under half of the next run,
+/// only as long as the shorter of the two, so it never shows past the next
+/// ray's tip; the next run is drawn after it, exactly, on top. The last
+/// run's sliver passes 12 o'clock, so the first run is drawn once more.
+fn sunburst(colours: &[Srgb8], size: Size, hole: u8) -> String {
+    let geometry = Geometry::new(size.width, size.height, hole);
+    let bars = Heights::new(colours).bars;
+    let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
+    let runs = runs(colours);
+    let ray = |reach: f64| Geometry {
+        outer: reach,
+        ..geometry
+    };
+    let reach_of = |first: usize| geometry.reach(bars.get(first).copied().unwrap_or(1.0_f64));
+    if let [(_, _, colour)] = runs.as_slice() {
+        // One colour: every ray is as long, a whole disc or ring.
+        let _ = writeln!(svg, "{}", full_ring(&ray(reach_of(0)), *colour));
+        svg.push_str(
+            "</svg>
+",
+        );
+        return svg;
+    }
+    let count = count_f64(colours.len());
+    let turn = |stripe: usize| count_f64(stripe) / count;
+    let mut path = |start: f64, end: f64, reach: f64, colour: Srgb8| {
+        let _ = writeln!(
+            svg,
+            "<path d=\"{}\" fill=\"{colour}\"/>",
+            slice_path(&ray(reach), start, end)
+        );
+    };
+    for (&(first, length, colour), &(next_first, next_length, _)) in
+        runs.iter().zip(runs.iter().cycle().skip(1))
+    {
+        let (start, end) = (turn(first), turn(first + length));
+        let reach = reach_of(first);
+        path(start, end, reach, colour);
+        let under = reach.min(reach_of(next_first));
+        path(end, end + turn(next_length) / 2.0_f64, under, colour);
+    }
+    if let Some(&(first, length, colour)) = runs.first() {
+        path(turn(first), turn(first + length), reach_of(first), colour);
+    }
+    svg.push_str(
+        "</svg>
+",
+    );
     svg
 }
 
@@ -547,6 +604,43 @@ mod tests {
             waveform
                 .contains("<rect x=\"1\" y=\"0\" width=\"1\" height=\"200\" fill=\"#ffffff\"/>")
         );
+    }
+
+    #[test]
+    fn a_sunburst_is_rays_with_slivers_under_their_neighbours() {
+        let black = Srgb8::new(0, 0, 0);
+        let white = Srgb8::new(255, 255, 255);
+        let svg = draw(
+            &[white, black],
+            0,
+            Layout::Sunburst { hole: 20 },
+            screen(200, 200),
+        )
+        .unwrap();
+        let paths: Vec<&str> = svg.lines().filter(|l| l.starts_with("<path ")).collect();
+        // White to the rim (100) on the right half; a sliver under black's
+        // first half only as long as black (22.4); black from 6 o'clock to
+        // 12 at 22.4; its sliver under white's first half, 22.4 long too;
+        // white once more on top.
+        assert_eq!(
+            paths,
+            [
+                "<path d=\"M100 0 A100 100 0 0 1 100 200 L100 120 A20 20 0 0 0 100 80Z\" fill=\"#ffffff\"/>",
+                "<path d=\"M100 122.4 A22.4 22.4 0 0 1 77.6 100 L80 100 A20 20 0 0 0 100 120Z\" fill=\"#ffffff\"/>",
+                "<path d=\"M100 122.4 A22.4 22.4 0 0 1 100 77.6 L100 80 A20 20 0 0 0 100 120Z\" fill=\"#000000\"/>",
+                "<path d=\"M100 77.6 A22.4 22.4 0 0 1 122.4 100 L120 100 A20 20 0 0 0 100 80Z\" fill=\"#000000\"/>",
+                "<path d=\"M100 0 A100 100 0 0 1 100 200 L100 120 A20 20 0 0 0 100 80Z\" fill=\"#ffffff\"/>",
+            ]
+        );
+        // One colour: a whole ring, every ray full length.
+        let ring = draw(
+            &[black, black],
+            0,
+            Layout::Sunburst { hole: 20 },
+            screen(40, 40),
+        )
+        .unwrap();
+        assert!(ring.contains("fill-rule=\"evenodd\""), "{ring}");
     }
 
     #[test]

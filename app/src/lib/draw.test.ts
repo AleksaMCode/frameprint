@@ -9,6 +9,7 @@ import {
   SKYLINE_FLOOR,
   skylineHeights,
   stripeForColumn,
+  sunburstRays,
   turnOfShare,
   wheelPieces,
   type Piece,
@@ -222,5 +223,24 @@ describe("skylineHeights", () => {
   it("makes equally light stripes full height", () => {
     expect(skylineHeights(["#ff0000", "#ff0000"])).toEqual([1, 1]);
     expect(skylineHeights([])).toEqual([]);
+  });
+});
+
+describe("sunburstRays", () => {
+  it("draws each run, a sliver under the next as long as the shorter, then the first again", () => {
+    const [white, black] = ["#ffffff", "#000000"];
+    expect(sunburstRays([white, white, black, black])).toEqual([
+      { start: 0, end: 0.5, reach: 1, colour: white },
+      { start: 0.5, end: 0.75, reach: SKYLINE_FLOOR, colour: white },
+      { start: 0.5, end: 1, reach: SKYLINE_FLOOR, colour: black },
+      { start: 1, end: 1.25, reach: SKYLINE_FLOOR, colour: black },
+      { start: 0, end: 0.5, reach: 1, colour: white },
+    ]);
+  });
+
+  it("makes one colour a whole circle, and nothing of no colours", () => {
+    const rays = sunburstRays(["#ff0000", "#ff0000"]);
+    expect(rays[0]).toEqual({ start: 0, end: 1, reach: 1, colour: "#ff0000" });
+    expect(sunburstRays([])).toEqual([]);
   });
 });

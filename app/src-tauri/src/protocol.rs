@@ -222,6 +222,8 @@ pub enum LayoutChoice {
     Skyline,
     /// The skyline mirrored about the middle.
     Waveform,
+    /// The skyline bent around a circle.
+    Sunburst,
 }
 
 /// A request to save the latest barcode.
@@ -232,8 +234,8 @@ pub struct SaveRequest {
     pub path: PathBuf,
     /// How the stripes are arranged.
     pub layout: LayoutChoice,
-    /// The wheel's hole, as a percentage of its diameter (ignored for the
-    /// other layouts).
+    /// The wheel's or sunburst's hole, as a percentage of its diameter
+    /// (ignored for the other layouts).
     pub hole: u8,
     /// How many times the spiral goes round (ignored for the other
     /// layouts).
@@ -295,6 +297,7 @@ impl SaveRequest {
             },
             LayoutChoice::Skyline => Layout::Skyline { mirrored: false },
             LayoutChoice::Waveform => Layout::Skyline { mirrored: true },
+            LayoutChoice::Sunburst => Layout::Sunburst { hole: self.hole },
         };
         Ok((layout, self.size.parse()?))
     }
@@ -472,6 +475,28 @@ mod tests {
     }
 
     #[test]
+    fn save_requests_give_the_lightness_layouts() {
+        let save =
+            |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
+        for (name, mirrored) in [("skyline", false), ("waveform", true)] {
+            let skyline = save(
+                json!({"path": "a.png", "layout": name, "hole": 0, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+            );
+            assert_eq!(
+                skyline.style().unwrap(),
+                (Layout::Skyline { mirrored }, Size::HD)
+            );
+        }
+        let sunburst = save(
+            json!({"path": "a.png", "layout": "sunburst", "hole": 35, "turns": 5, "rowSeconds": 300, "size": "hd"}),
+        );
+        assert_eq!(
+            sunburst.style().unwrap(),
+            (Layout::Sunburst { hole: 35 }, Size::HD)
+        );
+    }
+
+    #[test]
     fn save_requests_give_a_layout_and_size() {
         let save =
             |value: serde_json::Value| -> SaveRequest { serde_json::from_value(value).unwrap() };
@@ -518,15 +543,6 @@ mod tests {
             assert_eq!(
                 squares.style().unwrap(),
                 (Layout::Squares { inward }, Size::A3)
-            );
-        }
-        for (name, mirrored) in [("skyline", false), ("waveform", true)] {
-            let skyline = save(
-                json!({"path": "a.png", "layout": name, "hole": 0, "turns": 5, "rowSeconds": 300, "size": "hd"}),
-            );
-            assert_eq!(
-                skyline.style().unwrap(),
-                (Layout::Skyline { mirrored }, Size::HD)
             );
         }
         let spiral = save(
