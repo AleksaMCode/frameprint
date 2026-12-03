@@ -23,7 +23,7 @@ rustc-ice-*.txt
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 .idea/
 
-docs/
+docs/DESIGN.md
 
 # Coverage reports
 lcov.info
@@ -38,3 +38,6 @@ app/dist/
 app/src-tauri/gen/
 # Failure screenshots from the frontend's component tests
 app/.vitest/
+
+# Release files built by `cargo xtask package` and `cargo xtask ffmpeg-sources`
+release/
