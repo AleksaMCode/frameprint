@@ -340,14 +340,7 @@ fn grid(colours: &[Srgb8], duration_ms: u64, size: Size, row_seconds: u32) -> St
     for row in 0..grid.rows {
         let (row_start, row_end) = grid.row_shares(row);
         let y = num(grid.row_top(row));
-        // A run is drawn in the rows its own stretch reaches; its reach
-        // under the next run is only needed within a row.
-        let own_end = |index: usize| pieces.get(index + 1).map_or(1.0_f64, |&(next, _, _)| next);
-        for (_, &(start, end, colour)) in pieces
-            .iter()
-            .enumerate()
-            .filter(|&(index, &(start, _, _))| start < row_end && own_end(index) > row_start)
-        {
+        for &(start, end, colour) in row_pieces(&pieces, row_start, row_end) {
             let left = grid.x_of(row, start.max(row_start));
             let right = grid.x_of(row, end.min(row_end));
             let _ = writeln!(
@@ -360,6 +353,23 @@ fn grid(colours: &[Srgb8], duration_ms: u64, size: Size, row_seconds: u32) -> St
     }
     svg.push_str("</svg>\n");
     svg
+}
+
+/// The pieces (from [`band_pieces`]) a grid row from share `row_start` to
+/// `row_end` draws, in order: those whose own stretch, from their start to
+/// the next piece's start, reaches into the row (their reach under the next
+/// piece is only needed within a row). Starts only grow, and so do the ends
+/// of the own stretches, so they are one run of pieces, found by two binary
+/// searches rather than a scan of every piece for every row.
+fn row_pieces(pieces: &[(f64, f64, Srgb8)], row_start: f64, row_end: f64) -> &[(f64, f64, Srgb8)] {
+    // A piece's own stretch ends where the next starts, so the pieces whose
+    // stretch ends by the row's start are all but the last of those starting
+    // by then.
+    let first = pieces
+        .partition_point(|&(start, _, _)| start <= row_start)
+        .saturating_sub(1);
+    let end = pieces.partition_point(|&(start, _, _)| start < row_end);
+    pieces.get(first..end).unwrap_or_default()
 }
 
 /// Points per turn along a spiral's edges: close enough that the straight
@@ -1087,6 +1097,54 @@ mod tests {
             one.contains("<rect x=\"0\" y=\"0\" width=\"10\" height=\"5\" fill=\"#ff0000\"/>"),
             "{one}"
         );
+    }
+
+    #[test]
+    fn each_row_finds_the_pieces_a_full_scan_would() {
+        // The plain way: every piece whose own stretch (to the next piece's
+        // start) reaches into the row.
+        let scan = |pieces: &[(f64, f64, Srgb8)], row_start: f64, row_end: f64| {
+            let own_end = |index: usize| pieces.get(index + 1).map_or(1.0, |&(next, _, _)| next);
+            pieces
+                .iter()
+                .enumerate()
+                .filter(|&(index, &(start, _, _))| start < row_end && own_end(index) > row_start)
+                .map(|(_, &piece)| piece)
+                .collect::<Vec<_>>()
+        };
+        let mut many = sequences();
+        many.push(
+            (0..1000_u32)
+                .map(|i| [RED, GREEN, BLUE][(i * i % 7 % 3) as usize])
+                .collect(),
+        );
+        many.push(vec![RED]);
+        for colours in many {
+            let pieces = band_pieces(&colours);
+            // Rows that end on piece borders, inside pieces, and longer or
+            // shorter than the film.
+            for (film_rows, rows) in [
+                (0.5, 1),
+                (1.0, 1),
+                (2.0, 2),
+                (3.5, 4),
+                (4.0, 4),
+                (7.3, 8),
+                (50.0, 50),
+                (1000.0, 1000),
+            ] {
+                for row in 0..rows {
+                    let start = f64::from(row) / film_rows;
+                    let end = ((f64::from(row) + 1.0) / film_rows).min(1.0);
+                    assert_eq!(
+                        row_pieces(&pieces, start, end),
+                        scan(&pieces, start, end),
+                        "{} colours, {film_rows} rows, row {row}",
+                        colours.len()
+                    );
+                }
+            }
+        }
     }
 
     #[test]
