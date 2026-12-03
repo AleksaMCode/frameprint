@@ -264,21 +264,6 @@ pub(super) fn overlap(low: f64, high: f64, from: f64, to: f64) -> f64 {
     (high.min(to) - low.max(from)).max(0.0_f64)
 }
 
-/// True when the pixel centred at (`x`, `y`) may hold more than one stripe
-/// or an edge: its corners and centre do not all fall in the same stripe (or
-/// all outside), by `stripe_at`. A stripe thinner than a pixel and wholly
-/// inside one is missed, which changes that pixel's colour a little at most.
-pub(super) fn corners_differ(
-    x: f64,
-    y: f64,
-    stripe_at: impl Fn(f64, f64) -> Option<usize>,
-) -> bool {
-    let middle = stripe_at(x, y);
-    [(-0.5, -0.5), (0.5, -0.5), (-0.5, 0.5), (0.5, 0.5)]
-        .into_iter()
-        .any(|(dx, dy)| stripe_at(x + dx, y + dy) != middle)
-}
-
 /// Checks a layout's `near_an_edge` on a `width` × `height` canvas: wherever
 /// a pixel is left plain, a 16 × 16 grid of points in it all fall where its
 /// centre does, by `stripe_at` (in one stripe, or outside them all).

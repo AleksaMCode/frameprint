@@ -3,7 +3,7 @@
 //! edge. The frames follow the canvas's shape, so they fill it edge to edge.
 
 use super::rings::ring_order;
-use super::wheel::{corners_differ, count_f64, overlap, paint_by_area, slice_of};
+use super::wheel::{count_f64, overlap, paint_by_area, slice_of};
 use super::{Error, Image};
 use crate::colour::Srgb8;
 
@@ -85,11 +85,14 @@ impl Frames {
     /// (`left`, `top`). Everything out to a frame's outer border is a
     /// rectangle centred on the canvas, so a frame's share is the part of
     /// the pixel inside its outer border less the part inside its inner one.
-    fn cover(&self, left: f64, top: f64, add: &mut dyn FnMut(usize, f64)) {
+    /// The first and last frame the pixel whose top-left corner is (`left`,
+    /// `top`) reaches. Frames only grow outward, and a point's frame is set
+    /// by its distance from the middle lines, so the pixel holds every frame
+    /// from that of its nearest point to that of its farthest corner. The
+    /// nearest point is a corner, the middle of an edge (where a middle line
+    /// crosses the pixel) or the centre of the canvas.
+    fn span(&self, left: f64, top: f64) -> (usize, usize) {
         let (right, bottom) = (left + 1.0_f64, top + 1.0_f64);
-        // Frames only grow outward, and a point's frame is set by its
-        // distance from the middle lines, so the pixel holds every frame
-        // from that of its nearest point to that of its farthest corner.
         let (half_width, half_height) = (self.width / 2.0_f64, self.height / 2.0_f64);
         let nearest =
             |low: f64, high: f64, middle: f64| (low - middle).max(middle - high).max(0.0_f64);
@@ -101,6 +104,13 @@ impl Frames {
             .map(|(x, y)| self.at(x, y))
             .max()
             .unwrap_or(first);
+        (first, last)
+    }
+
+    fn cover(&self, left: f64, top: f64, add: &mut dyn FnMut(usize, f64)) {
+        let (right, bottom) = (left + 1.0_f64, top + 1.0_f64);
+        let (half_width, half_height) = (self.width / 2.0_f64, self.height / 2.0_f64);
+        let (first, last) = self.span(left, top);
         let count = count_f64(self.count);
         // The share of the pixel within `reach` of the middle, as a fraction
         // of the way to the edge.
@@ -131,13 +141,12 @@ impl Frames {
     }
 
     /// True when the pixel centred at (`x`, `y`) may hold more than one
-    /// frame. Probing its centre and corners never misses a frame, however
-    /// thin: a point's frame only grows with its distance from the canvas's
-    /// middle lines, which is largest at a corner and smallest at a corner
-    /// or the centre, since a middle line can only run along a pixel's edge
-    /// or through its centre.
+    /// frame: its nearest point and farthest corner (see [`Frames::span`])
+    /// are in different frames. A frame that only touches the pixel's edge
+    /// is reported with no share, so that edge stays sharp.
     fn near_an_edge(&self, x: f64, y: f64) -> bool {
-        corners_differ(x, y, |x, y| Some(self.at(x, y)))
+        let (first, last) = self.span(x - 0.5_f64, y - 0.5_f64);
+        first != last
     }
 }
 
@@ -163,9 +172,18 @@ mod tests {
     fn no_pixel_a_frame_crosses_is_left_plain() {
         // Odd sizes put a pixel across the middle lines; many frames make
         // them thinner than a pixel.
-        for (width, height, frames) in
-            [(1, 1, 3), (5, 3, 9), (9, 9, 40), (31, 12, 7), (16, 16, 300)]
-        {
+        // A one-pixel-wide canvas puts a middle line through every pixel's
+        // centre, where a pixel's nearest point is the middle of its edge.
+        for (width, height, frames) in [
+            (1, 1, 3),
+            (1, 3, 2),
+            (3, 1, 2),
+            (1, 7, 5),
+            (5, 3, 9),
+            (9, 9, 40),
+            (31, 12, 7),
+            (16, 16, 300),
+        ] {
             let squares = Frames {
                 width: f64::from(width),
                 height: f64::from(height),
@@ -257,6 +275,22 @@ mod tests {
         let sharp = squares(&[RED, BLUE], 40, 40, false).unwrap();
         assert_eq!(rgb(&sharp, 9, 20), [0, 0, 255]);
         assert_eq!(rgb(&sharp, 10, 20), [255, 0, 0]);
+    }
+
+    #[test]
+    fn a_frame_reaching_only_the_middle_of_a_pixel_edge_still_shows() {
+        // 1 × 3, two frames: the inner one is x 0.25 to 0.75, y 0.75 to
+        // 2.25. The top pixel's centre and corners are all in the outer
+        // frame, yet the inner one covers an eighth of it, along the middle
+        // of its bottom edge.
+        let image = squares(&[RED, BLUE], 1, 3, false).unwrap();
+        let expected = LinearRgb::new(0.125, 0.0, 0.875).to_srgb8();
+        assert_eq!(image.pixel(0, 0), Some(expected));
+        assert_eq!(image.pixel(0, 2), Some(expected));
+        // The same lying down.
+        let image = squares(&[RED, BLUE], 3, 1, false).unwrap();
+        assert_eq!(image.pixel(0, 0), Some(expected));
+        assert_eq!(image.pixel(2, 0), Some(expected));
     }
 
     #[test]
