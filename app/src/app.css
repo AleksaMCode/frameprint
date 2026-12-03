@@ -44,7 +44,7 @@ body,
 
 main {
   display: grid;
-  grid-template-columns: 280px 1fr;
+  grid-template-columns: 320px 1fr;
   height: 100%;
 }
 
@@ -63,7 +63,7 @@ aside {
   flex-direction: column;
   gap: 12px;
   padding: 20px 8px 20px 16px;
-  overflow-y: auto;
+  overflow: hidden auto;
   scrollbar-gutter: stable;
   background: var(--panel);
   border-right: 1px solid var(--line);
@@ -205,13 +205,23 @@ button {
   background: var(--bg);
 }
 
-/* Menus and typed fields are the same height (a menu is a little taller on
-   its own). */
+/* Menus and typed fields are all the same size: as wide as the sidebar
+   (a menu would otherwise grow to fit its longest option and push the
+   sidebar into scrolling sideways) and the same height (a menu is a little
+   taller on its own). */
 select,
 input[type="number"],
 input[type="text"] {
   box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
   height: 35px;
+}
+
+/* Sliders span the same width, without the browser's own side margins. */
+input[type="range"] {
+  width: 100%;
+  margin: 0;
 }
 
 input.invalid {

@@ -383,6 +383,24 @@ describe("the main window", () => {
     await expect.element(advanced).not.toHaveClass("invalid");
   });
 
+  it("makes every menu, field and slider as wide as the sidebar, whatever is chosen", async () => {
+    await openFilm();
+    await openAdvanced();
+    await page.getByRole("combobox", { name: "Stripe colour" }).selectOptions("dominant");
+    const sidebar = page.getByRole("complementary").element();
+    const shape = page.getByRole("combobox", { name: "Shape" });
+    const open = page.getByRole("button", { name: "Open video…" }).element();
+    for (const option of [...(shape.element() as HTMLSelectElement).options]) {
+      await shape.selectOptions(option.value);
+      // Never sideways: the longest option fits.
+      expect(sidebar.scrollWidth, option.value).toBe(sidebar.clientWidth);
+      const widths = [...sidebar.querySelectorAll("select, input")].map(
+        (control) => control.getBoundingClientRect().width,
+      );
+      expect(new Set(widths), option.value).toEqual(new Set([open.getBoundingClientRect().width]));
+    }
+  });
+
   it("keeps the controls in place when the sidebar starts to scroll", async () => {
     await page.viewport(1200, 700);
     await openFilm();
