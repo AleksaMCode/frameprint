@@ -65,9 +65,10 @@ pub struct FrameRequest {
     /// the whole video, each showing the latest keyframe.
     ///
     /// Combined with `start_ms`, decoding starts at the keyframe at or before
-    /// the start (`-noaccurate_seek`), with its time reset to 0. An exact
-    /// seek would drop that keyframe, so a start after a video's last
-    /// keyframe would give no frames at all.
+    /// the start (`-noaccurate_seek`); an exact seek would drop it, so a
+    /// start after a video's last keyframe would give no frames at all. Times
+    /// still count from the start asked for, that keyframe's being negative,
+    /// so it shows until the next keyframe's own time, as in a full render.
     pub keyframes_only: Option<u64>,
 }
 
@@ -108,11 +109,6 @@ impl FrameRequest {
     /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
     /// at row 15 would really start at row 14 and keep a letterbox row.
     pub fn filter(&self) -> String {
-        let restart = if self.seeks_to_a_keyframe() {
-            "setpts=PTS-STARTPTS,"
-        } else {
-            ""
-        };
         let crop = self
             .crop
             .map(|c| format!("crop={}:{}:{}:{}:exact=1,", c.width, c.height, c.x, c.y));
@@ -126,11 +122,14 @@ impl FrameRequest {
             // Keyframes are cropped and scaled first, so the duplicates the
             // fps filter makes are copies of small frames. Without tpad, the
             // fps filter would stop at the last keyframe's timestamp; trim
-            // then cuts at the exact duration.
+            // then cuts at the exact duration. After a seek the last keyframe
+            // may lie up to the whole start before time 0, so the padding
+            // covers that too.
             Some(duration_ms) => {
+                let padding = seconds(duration_ms.saturating_add(self.start_ms.unwrap_or(0)));
                 let duration = seconds(duration_ms);
                 format!(
-                    "{restart}{crop_and_scale},tpad=stop_mode=clone:stop_duration={duration},\
+                    "{crop_and_scale},tpad=stop_mode=clone:stop_duration={padding},\
                      fps={}:round=up:start_time=0,trim=duration={duration}",
                     self.frame_rate
                 )
@@ -680,10 +679,14 @@ mod tests {
         let input = args.iter().position(|a| a == "-i").unwrap();
         let inexact = args.iter().position(|a| a == "-noaccurate_seek").unwrap();
         assert!(inexact < input, "{args:?}");
-        assert!(
-            sample.filter().starts_with("setpts=PTS-STARTPTS,scale="),
-            "{}",
-            sample.filter()
+        // Times stay on the requested timeline, the keyframe before the
+        // start being negative, and the padding reaches past the end even
+        // from a keyframe the whole start (1 s) before it.
+        assert_eq!(
+            sample.filter(),
+            "scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24,\
+             tpad=stop_mode=clone:stop_duration=3.000,fps=30000/1001:round=up:start_time=0,\
+             trim=duration=2.000"
         );
 
         // Neither without a start (quick mode) nor without keyframes-only

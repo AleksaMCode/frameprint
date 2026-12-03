@@ -679,6 +679,67 @@ fn start_and_end_trim_the_video_exactly() {
 }
 
 #[test]
+fn a_quick_trim_keeps_its_own_timeline_between_keyframes() {
+    let Some(tools) = tools() else { return };
+    // Red for 4 s, then blue for 2 s, with keyframes only at 0 and 4 s, so
+    // a quick render's seek lands on the red keyframe before the start.
+    let clip = tools.make_clip(
+        "keyframes.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=64x36:r=24:d=4",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=64x36:r=24:d=2",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "mpeg4",
+            "-g",
+            "1000",
+            "-force_key_frames",
+            "0,4",
+        ],
+    );
+    let names = |json: &serde_json::Value| -> Vec<&'static str> {
+        json["stripes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stripe| {
+                let colour = stripe["colour"].as_str().unwrap();
+                let channel = |at: usize| u8::from_str_radix(&colour[at..at + 2], 16).unwrap();
+                if channel(1) > channel(5) {
+                    "red"
+                } else {
+                    "blue"
+                }
+            })
+            .collect()
+    };
+    // Mid-way between keyframes, exactly on one, and after the last: the
+    // keyframe before the start shows only until the next one's time.
+    for (start, stripes, expected) in [
+        ("3s", "3", vec!["red", "blue", "blue"]),
+        ("4s", "2", vec!["blue", "blue"]),
+        ("5s", "1", vec!["blue"]),
+    ] {
+        for quick in [false, true] {
+            let mut extra = vec!["--start", start, "--stripes", stripes, "--crop", "off"];
+            if quick {
+                extra.push("--quick");
+            }
+            let (_, files) = tools.outputs(&clip, &["keyframes.json"], &extra);
+            let json: serde_json::Value = serde_json::from_slice(&files[0]).unwrap();
+            assert_eq!(names(&json), expected, "from {start}, quick {quick}");
+        }
+    }
+}
+
+#[test]
 fn a_trim_that_leaves_nothing_is_an_error() {
     let Some(tools) = tools() else { return };
     let clip = four_colours(&tools);
