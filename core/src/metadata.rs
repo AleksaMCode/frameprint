@@ -124,7 +124,8 @@ fn describe(barcode: &Barcode, options: &Options, file: &str, layout: Layout) ->
         Layout::Strip => write!(text, " in a strip"),
         Layout::Wheel { hole: 0 } => write!(text, " in a wheel"),
         Layout::Wheel { hole } => write!(text, " in a wheel with a {hole}% hole"),
-        Layout::Rings => write!(text, " in rings from the centre outward"),
+        Layout::Rings { inward: false } => write!(text, " in rings from the centre outward"),
+        Layout::Rings { inward: true } => write!(text, " in rings from the edge inward"),
     };
     let _ = match options.method {
         Method::Average => write!(text, ", each the average colour of its frames"),
@@ -219,7 +220,12 @@ mod tests {
         );
         assert!(describe(Layout::Wheel { hole: 0 }).contains(" in a wheel, "));
         assert!(
-            describe(Layout::Rings).contains("1 stripe in rings from the centre outward, each")
+            describe(Layout::Rings { inward: false })
+                .contains("1 stripe in rings from the centre outward, each")
+        );
+        assert!(
+            describe(Layout::Rings { inward: true })
+                .contains("1 stripe in rings from the edge inward, each")
         );
     }
 

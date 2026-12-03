@@ -1,7 +1,8 @@
 // Drawing a barcode preview on a canvas, matching the saved PNG and SVG:
 // strip column x shows stripe floor(x × n / width); wheel slice i covers
 // i / n to (i + 1) / n of a turn, clockwise from 12 o'clock; ring i covers
-// i / n to (i + 1) / n of the radius, from the centre outward.
+// i / n to (i + 1) / n of the radius, from the centre outward (or, for
+// rings-in, from the rim inward).
 
 /** A run of equal neighbouring stripes. */
 export interface Run {
@@ -17,7 +18,7 @@ export interface Piece {
   colour: string;
 }
 
-export type Layout = "strip" | "wheel" | "rings";
+export type Layout = "strip" | "wheel" | "rings" | "rings-in";
 
 /** Equal neighbouring colours merged into runs. */
 export function runs(colours: readonly string[]): Run[] {
@@ -162,6 +163,9 @@ export function draw(
       break;
     case "rings":
       drawRings(context, colours);
+      break;
+    case "rings-in":
+      drawRings(context, [...colours].reverse());
       break;
     case "strip":
       drawStrip(context, colours);

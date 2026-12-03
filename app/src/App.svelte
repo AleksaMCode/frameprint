@@ -30,6 +30,7 @@
     { value: "strip", label: "Strip · side by side" },
     { value: "wheel", label: "Wheel · around a circle" },
     { value: "rings", label: "Rings · from the centre out" },
+    { value: "rings-in", label: "Rings · from the edge in" },
   ];
 
   const SIZES = [

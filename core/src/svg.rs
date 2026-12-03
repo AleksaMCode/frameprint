@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, escape};
-use crate::render::{Error, Geometry, Layout, Size, check_size};
+use crate::render::{Error, Geometry, Layout, Size, check_size, ring_order};
 
 /// Draws the stripes in `layout` as an SVG document of `size`. With a print
 /// resolution the document's size is given in millimetres, otherwise in
@@ -31,7 +31,7 @@ pub fn draw(colours: &[Srgb8], layout: Layout, size: Size) -> Result<String, Err
     Ok(match layout {
         Layout::Strip => strip(colours, size),
         Layout::Wheel { hole } => wheel(colours, size, hole),
-        Layout::Rings => rings(colours, size),
+        Layout::Rings { inward } => rings(&ring_order(colours, inward), size),
     })
 }
 
@@ -145,7 +145,8 @@ fn wheel(colours: &[Srgb8], size: Size, hole: u8) -> String {
 }
 
 /// Rings: stripe `i` of `n` is the ring from `i / n` to `(i + 1) / n` of the
-/// radius, from the centre outward, as in the PNG.
+/// radius, from the centre outward, as in the PNG (inward rings are passed
+/// in already reversed, see [`ring_order`]).
 ///
 /// Each run of equal colours is a whole disc out to its outer edge, drawn
 /// from the outermost in, so every ring is the visible part of its disc and
@@ -488,7 +489,12 @@ mod tests {
 
     #[test]
     fn rings_are_discs_drawn_from_the_outside_in() {
-        let svg = draw(&[RED, GREEN, GREEN, BLUE], Layout::Rings, screen(120, 100)).unwrap();
+        let svg = draw(
+            &[RED, GREEN, GREEN, BLUE],
+            Layout::Rings { inward: false },
+            screen(120, 100),
+        )
+        .unwrap();
         assert_eq!(
             svg,
             "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"120\" height=\"100\" \
@@ -498,8 +504,22 @@ mod tests {
              <circle cx=\"60\" cy=\"50\" r=\"12.5\" fill=\"#ff0000\"/>\n\
              </svg>\n"
         );
+        // Inward, the first stripe is the outer ring.
+        let inward = draw(
+            &[RED, GREEN, GREEN, BLUE],
+            Layout::Rings { inward: true },
+            screen(120, 100),
+        )
+        .unwrap();
+        let fills: Vec<&str> = inward
+            .lines()
+            .filter_map(|l| l.split("fill=\"").nth(1))
+            .collect();
+        assert_eq!(fills, ["#ff0000\"/>", "#00ff00\"/>", "#0000ff\"/>"]);
+        assert!(inward.contains("r=\"50\" fill=\"#ff0000\""), "{inward}");
+        assert!(inward.contains("r=\"12.5\" fill=\"#0000ff\""), "{inward}");
         // One colour is one disc.
-        let one = draw(&[RED, RED], Layout::Rings, screen(40, 40)).unwrap();
+        let one = draw(&[RED, RED], Layout::Rings { inward: false }, screen(40, 40)).unwrap();
         assert_eq!(one.matches("<circle").count(), 1, "{one}");
         assert!(one.contains("r=\"20\" fill=\"#ff0000\""), "{one}");
     }
@@ -509,7 +529,12 @@ mod tests {
         // The colour at a fraction of the radius is that of the last disc
         // drawn that reaches past it, as the PNG's ring there.
         for colours in sequences() {
-            let svg = draw(&colours, Layout::Rings, screen(2000, 2000)).unwrap();
+            let svg = draw(
+                &colours,
+                Layout::Rings { inward: false },
+                screen(2000, 2000),
+            )
+            .unwrap();
             let discs: Vec<(f64, &str)> = svg
                 .lines()
                 .filter_map(|line| {
@@ -545,7 +570,12 @@ mod tests {
             dpi: Some(0),
             ..screen(100, 100)
         };
-        for layout in [Layout::Strip, Layout::Wheel { hole: 0 }, Layout::Rings] {
+        for layout in [
+            Layout::Strip,
+            Layout::Wheel { hole: 0 },
+            Layout::Rings { inward: false },
+            Layout::Rings { inward: true },
+        ] {
             let err = draw(&[RED], layout, size).unwrap_err();
             assert!(matches!(err, Error::InvalidDpi(0)), "{err:?}");
             assert_eq!(

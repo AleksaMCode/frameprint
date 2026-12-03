@@ -173,7 +173,7 @@ impl From<Progress> for ProgressEvent {
 
 /// How the stripes are arranged when saving.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "kebab-case")]
 pub enum LayoutChoice {
     /// Side by side.
     Strip,
@@ -181,6 +181,8 @@ pub enum LayoutChoice {
     Wheel,
     /// Rings from the centre outward.
     Rings,
+    /// Rings from the edge inward.
+    RingsIn,
 }
 
 /// A request to save the latest barcode.
@@ -224,7 +226,8 @@ impl SaveRequest {
         let layout = match self.layout {
             LayoutChoice::Strip => Layout::Strip,
             LayoutChoice::Wheel => Layout::Wheel { hole: self.hole },
-            LayoutChoice::Rings => Layout::Rings,
+            LayoutChoice::Rings => Layout::Rings { inward: false },
+            LayoutChoice::RingsIn => Layout::Rings { inward: true },
         };
         Ok((layout, self.size.parse()?))
     }
@@ -384,7 +387,15 @@ mod tests {
         );
         // Rings have no hole: the wheel's setting is kept but not used.
         let rings = save(json!({"path": "a.png", "layout": "rings", "hole": 30, "size": "4k"}));
-        assert_eq!(rings.style().unwrap(), (Layout::Rings, Size::UHD_4K));
+        assert_eq!(
+            rings.style().unwrap(),
+            (Layout::Rings { inward: false }, Size::UHD_4K)
+        );
+        let inward = save(json!({"path": "a.png", "layout": "rings-in", "hole": 0, "size": "hd"}));
+        assert_eq!(
+            inward.style().unwrap(),
+            (Layout::Rings { inward: true }, Size::HD)
+        );
         let holey = save(json!({"path": "a.png", "layout": "wheel", "hole": 91, "size": "hd"}));
         assert!(holey.style().unwrap_err().contains("hole must be 0 to 90%"));
         let huge = save(json!({"path": "a.png", "layout": "strip", "hole": 0, "size": "giant"}));

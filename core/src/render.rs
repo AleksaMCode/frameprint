@@ -11,7 +11,7 @@ use std::str::FromStr;
 use crate::colour::Srgb8;
 use crate::metadata::{Metadata, XMP_KEYWORD};
 
-pub use rings::rings;
+pub use rings::{ring_order, rings};
 pub use wheel::{Geometry, MAX_HOLE, wheel};
 
 /// Largest accepted image side, in pixels (A2 at 300 DPI is 7016).
@@ -70,8 +70,12 @@ pub enum Layout {
         /// (0 to [`MAX_HOLE`]).
         hole: u8,
     },
-    /// Rings of equal width, from the centre outward, like a tree's.
-    Rings,
+    /// Rings of equal width, like a tree's: the first stripe in the middle
+    /// and the last at the rim, or the other way round when `inward`.
+    Rings {
+        /// Time runs from the rim in to the centre.
+        inward: bool,
+    },
 }
 
 impl Layout {
@@ -85,13 +89,17 @@ impl Layout {
 impl FromStr for Layout {
     type Err = String;
 
-    /// Parses `strip`, `wheel` (without a hole) or `rings`, in any case.
+    /// Parses `strip`, `wheel` (without a hole), `rings` (from the centre
+    /// outward) or `rings-in` (from the rim inward), in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
             "wheel" => Ok(Self::Wheel { hole: 0 }),
-            "rings" => Ok(Self::Rings),
-            _ => Err(format!("expected strip, wheel or rings, got {text:?}")),
+            "rings" => Ok(Self::Rings { inward: false }),
+            "rings-in" => Ok(Self::Rings { inward: true }),
+            _ => Err(format!(
+                "expected strip, wheel, rings or rings-in, got {text:?}"
+            )),
         }
     }
 }
@@ -101,7 +109,8 @@ impl fmt::Display for Layout {
         match self {
             Self::Strip => f.write_str("strip"),
             Self::Wheel { .. } => f.write_str("wheel"),
-            Self::Rings => f.write_str("rings"),
+            Self::Rings { inward: false } => f.write_str("rings"),
+            Self::Rings { inward: true } => f.write_str("rings-in"),
         }
     }
 }
@@ -461,7 +470,7 @@ pub fn draw(colours: &[Srgb8], layout: Layout, width: u32, height: u32) -> Resul
     match layout {
         Layout::Strip => strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
-        Layout::Rings => rings(colours, width, height),
+        Layout::Rings { inward } => rings(colours, width, height, inward),
     }
 }
 
@@ -573,16 +582,36 @@ mod tests {
     fn layouts_parse_and_print() {
         assert_eq!("strip".parse::<Layout>(), Ok(Layout::Strip));
         assert_eq!(" Wheel ".parse::<Layout>(), Ok(Layout::Wheel { hole: 0 }));
-        assert_eq!("RINGS".parse::<Layout>(), Ok(Layout::Rings));
+        assert_eq!(
+            "RINGS".parse::<Layout>(),
+            Ok(Layout::Rings { inward: false })
+        );
+        assert_eq!(
+            "rings-In".parse::<Layout>(),
+            Ok(Layout::Rings { inward: true })
+        );
         let err = "spiral".parse::<Layout>().unwrap_err();
-        assert_eq!(err, "expected strip, wheel or rings, got \"spiral\"");
+        assert_eq!(
+            err,
+            "expected strip, wheel, rings or rings-in, got \"spiral\""
+        );
         assert_eq!(Layout::Strip.to_string(), "strip");
         assert_eq!(Layout::Wheel { hole: 30 }.to_string(), "wheel");
-        assert_eq!(Layout::Rings.to_string(), "rings");
+        assert_eq!(Layout::Rings { inward: false }.to_string(), "rings");
+        assert_eq!(Layout::Rings { inward: true }.to_string(), "rings-in");
+        // Every layout reads back from its name, a wheel without its hole.
+        for layout in [
+            Layout::Strip,
+            Layout::Wheel { hole: 0 },
+            Layout::Rings { inward: false },
+            Layout::Rings { inward: true },
+        ] {
+            assert_eq!(layout.to_string().parse::<Layout>(), Ok(layout));
+        }
         assert_eq!(Layout::default(), Layout::Strip);
         assert!(!Layout::Strip.is_round());
         assert!(Layout::Wheel { hole: 0 }.is_round());
-        assert!(Layout::Rings.is_round());
+        assert!(Layout::Rings { inward: true }.is_round());
     }
 
     #[test]
@@ -595,8 +624,12 @@ mod tests {
         let wheel_image = draw(&colours, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
         assert_eq!(wheel_image, wheel(&colours, 9, 9, 20).unwrap());
         assert!(wheel_image.has_alpha());
-        let rings_image = draw(&colours, Layout::Rings, 9, 9).unwrap();
-        assert_eq!(rings_image, rings(&colours, 9, 9).unwrap());
+        let rings_image = draw(&colours, Layout::Rings { inward: false }, 9, 9).unwrap();
+        assert_eq!(rings_image, rings(&colours, 9, 9, false).unwrap());
+        assert_eq!(
+            draw(&colours, Layout::Rings { inward: true }, 9, 9).unwrap(),
+            rings(&colours, 9, 9, true).unwrap()
+        );
         assert!(rings_image.has_alpha());
     }
 

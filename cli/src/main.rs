@@ -34,8 +34,9 @@ struct Args {
 
     /// How the stripes are arranged: side by side (strip), as slices of a
     /// circle, clockwise from 12 o'clock (wheel), or as rings of equal width
-    /// from the centre outward, like a tree's (rings).
-    #[arg(long, default_value_t = Layout::Strip, value_name = "strip|wheel|rings")]
+    /// like a tree's, from the centre outward (rings) or from the edge inward
+    /// (rings-in).
+    #[arg(long, default_value_t = Layout::Strip, value_name = "strip|wheel|rings|rings-in")]
     layout: Layout,
 
     /// Size of the hole in the middle of a wheel, as a percentage of its
@@ -240,7 +241,7 @@ impl Args {
     fn stripe_count(&self) -> u32 {
         let size = self.image_size();
         self.stripes.unwrap_or(match self.layout {
-            Layout::Rings => (size.width.min(size.height) / 2).max(1),
+            Layout::Rings { .. } => (size.width.min(size.height) / 2).max(1),
             _ => size.width,
         })
     }
@@ -712,7 +713,7 @@ mod tests {
             parse(&args)
         };
         let args = rings(&[]).unwrap();
-        assert_eq!(args.layout(), Layout::Rings);
+        assert_eq!(args.layout(), Layout::Rings { inward: false });
         assert_eq!(
             args.image_size(),
             Size {
@@ -727,6 +728,16 @@ mod tests {
         assert_eq!(rings(&["--size", "a3"]).unwrap().stripe_count(), 1754);
         assert_eq!(rings(&["--size", "1x1"]).unwrap().stripe_count(), 1);
         assert_eq!(rings(&["--stripes", "2000"]).unwrap().stripe_count(), 2000);
+        // Inward rings are the same size, with the same default stripes.
+        let mut inward = vec!["film.mkv", "-o", "out.png", "--layout", "rings-in"];
+        let args = parse(&inward).unwrap();
+        assert_eq!(args.layout(), Layout::Rings { inward: true });
+        assert_eq!(args.stripe_count(), 540);
+        inward.extend_from_slice(&["--hole", "10"]);
+        assert_eq!(
+            parse(&inward).unwrap_err().kind(),
+            ErrorKind::ArgumentConflict
+        );
         // Rings have no hole.
         let err = rings(&["--hole", "20"]).unwrap_err();
         assert_eq!(err.kind(), ErrorKind::ArgumentConflict);

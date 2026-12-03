@@ -1,5 +1,7 @@
-//! The rings layout: time runs outward from the centre, one ring per
-//! stripe, like the rings of a tree.
+//! The rings layout: one ring per stripe, like the rings of a tree, with
+//! time running outward from the centre or inward from the rim.
+
+use std::borrow::Cow;
 
 use super::wheel::{EDGE_MARGIN, count_f64, paint, slice_of};
 use super::{Error, Geometry, Image};
@@ -41,9 +43,20 @@ fn near_an_edge(geometry: &Geometry, x: f64, y: f64, rings: usize) -> bool {
     position >= 0.5_f64 && from_border * width < EDGE_MARGIN
 }
 
+/// The stripes in the order they are drawn from the centre out: as they are,
+/// or reversed when time runs `inward`, so the first stripe is the rim.
+pub fn ring_order(colours: &[Srgb8], inward: bool) -> Cow<'_, [Srgb8]> {
+    if inward {
+        Cow::Owned(colours.iter().rev().copied().collect())
+    } else {
+        Cow::Borrowed(colours)
+    }
+}
+
 /// Draws rings: stripe `i` of `n` fills the ring from `i / n` to
 /// `(i + 1) / n` of the radius, so the first stripe is a disc in the middle
-/// and the last one the outer ring, all of the same width. The rings are
+/// and the last one the outer ring, all of the same width; `inward` swaps
+/// them, the first stripe the outer ring and the last the disc. The rings are
 /// centred on a `width` × `height` canvas with a diameter of the shorter
 /// side; everything outside them is transparent. Edges are smoothed as in a
 /// wheel, so rings thinner than a pixel are mixed, not dropped.
@@ -52,8 +65,9 @@ fn near_an_edge(geometry: &Geometry, x: f64, y: f64, rings: usize) -> bool {
 ///
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
-pub fn rings(colours: &[Srgb8], width: u32, height: u32) -> Result<Image, Error> {
+pub fn rings(colours: &[Srgb8], width: u32, height: u32, inward: bool) -> Result<Image, Error> {
     let geometry = geometry(width, height);
+    let colours = &*ring_order(colours, inward);
     paint(
         colours,
         width,
@@ -113,7 +127,7 @@ mod tests {
 
     #[test]
     fn each_stripe_is_one_ring() {
-        let image = rings(&[RED, GREEN, BLUE], 90, 90).unwrap();
+        let image = rings(&[RED, GREEN, BLUE], 90, 90, false).unwrap();
         assert!(image.has_alpha());
         assert_eq!(image.as_bytes().len(), 90 * 90 * 4);
         assert_eq!(rgba(&image, 45, 45), [255, 0, 0, 255]);
@@ -126,10 +140,23 @@ mod tests {
     }
 
     #[test]
+    fn inward_rings_put_the_first_stripe_at_the_rim() {
+        let image = rings(&[RED, GREEN, BLUE], 90, 90, true).unwrap();
+        assert_eq!(rgba(&image, 45, 45), [0, 0, 255, 255]);
+        assert_eq!(rgba(&image, 45, 22), [0, 255, 0, 255]);
+        assert_eq!(rgba(&image, 45, 5), [255, 0, 0, 255]);
+        assert_eq!(rgba(&image, 0, 0), [0, 0, 0, 0]);
+        // The same as outward rings of the stripes reversed.
+        assert_eq!(image, rings(&[BLUE, GREEN, RED], 90, 90, false).unwrap());
+        assert_eq!(ring_order(&[RED, BLUE], true).as_ref(), [BLUE, RED]);
+        assert!(matches!(ring_order(&[RED, BLUE], false), Cow::Borrowed(_)));
+    }
+
+    #[test]
     fn edges_are_smooth() {
         // Radius 20.5, so the border between the two rings is at 10.25 from
         // the centre (20.5, 20.5): it crosses pixel row 10 straight above.
-        let image = rings(&[RED, BLUE], 41, 41).unwrap();
+        let image = rings(&[RED, BLUE], 41, 41, false).unwrap();
         let [r, g, b, a] = rgba(&image, 20, 10);
         assert!(r > 0 && b > 0 && g == 0 && a == 255, "{:?}", [r, g, b, a]);
         // The rim pixel at 45° is partly covered.
@@ -139,7 +166,7 @@ mod tests {
 
     #[test]
     fn a_wide_canvas_centres_the_rings() {
-        let image = rings(&[RED, BLUE], 60, 20).unwrap();
+        let image = rings(&[RED, BLUE], 60, 20, false).unwrap();
         assert_eq!(rgba(&image, 30, 10), [255, 0, 0, 255]);
         assert_eq!(rgba(&image, 30, 1), [0, 0, 255, 255]);
         assert_eq!(rgba(&image, 5, 10), [0, 0, 0, 0]);
@@ -152,7 +179,7 @@ mod tests {
         let colours: Vec<Srgb8> = (0..1000)
             .map(|i| if i % 2 == 0 { RED } else { BLUE })
             .collect();
-        let image = rings(&colours, 20, 20).unwrap();
+        let image = rings(&colours, 20, 20, false).unwrap();
         let inside = image.pixel(10, 4).unwrap();
         assert!(inside.r > 100 && inside.b > 100, "{inside:?}");
     }
@@ -161,16 +188,16 @@ mod tests {
     fn same_rings_twice_give_the_same_pixels() {
         let colours: Vec<Srgb8> = (0..=255).map(|i| Srgb8::new(i, 255 - i, i / 2)).collect();
         assert_eq!(
-            rings(&colours, 64, 48).unwrap(),
-            rings(&colours, 64, 48).unwrap()
+            rings(&colours, 64, 48, false).unwrap(),
+            rings(&colours, 64, 48, false).unwrap()
         );
     }
 
     #[test]
     fn invalid_rings_are_refused() {
-        assert!(matches!(rings(&[], 4, 4), Err(Error::NoColours)));
+        assert!(matches!(rings(&[], 4, 4, true), Err(Error::NoColours)));
         assert!(matches!(
-            rings(&[RED], 0, 4),
+            rings(&[RED], 0, 4, false),
             Err(Error::InvalidSize { .. })
         ));
     }

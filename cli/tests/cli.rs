@@ -165,7 +165,10 @@ fn help_flag_prints_usage() {
     let text = stdout(&output);
     assert!(text.contains("Usage: frameprint-cli"), "{text}");
     assert!(text.contains("--output <FILE>"), "{text}");
-    assert!(text.contains("--layout <strip|wheel|rings>"), "{text}");
+    assert!(
+        text.contains("--layout <strip|wheel|rings|rings-in>"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -1009,6 +1012,46 @@ fn rings_png_and_svg_match_golden_files() {
     assert_golden("red-blue-rings-24.svg", &files[1]);
     assert!(
         stdout(&output).contains("(rings, 24x24, 12 stripes, no crop)"),
+        "{}",
+        stdout(&output)
+    );
+}
+
+#[test]
+fn inward_rings_png_and_svg_match_golden_files() {
+    let Some(tools) = tools() else { return };
+    let clip = red_blue_lossless(&tools, "rings-in.mkv");
+    let (output, files) = tools.outputs(
+        &clip,
+        &["rings-in.png", "rings-in.svg"],
+        &["--layout", "rings-in", "--size", "24x24", "--crop", "off"],
+    );
+    let (width, height, pixels) = decode_rgba(&files[0]);
+    assert_eq!((width, height), (24, 24));
+    let at = |x: usize, y: usize| pixels[y * 24 + x];
+    // The first second (red) outside, the last (blue) in the middle.
+    assert_eq!(at(12, 12), [0, 0, 255, 255]);
+    assert_eq!(at(12, 8), [0, 0, 255, 255]);
+    assert_eq!(at(12, 2), [255, 0, 0, 255]);
+    assert_eq!(at(0, 0), [0, 0, 0, 0]);
+    assert_golden("red-blue-rings-in-24.png", &files[0]);
+
+    let svg = String::from_utf8(files[1].clone()).unwrap();
+    let circles: Vec<&str> = svg.lines().filter(|l| l.starts_with("<circle ")).collect();
+    assert_eq!(
+        circles,
+        [
+            "<circle cx=\"12\" cy=\"12\" r=\"12\" fill=\"#ff0000\"/>",
+            "<circle cx=\"12\" cy=\"12\" r=\"6\" fill=\"#0000ff\"/>",
+        ]
+    );
+    assert!(
+        svg.contains("12 stripes in rings from the edge inward"),
+        "{svg}"
+    );
+    assert_golden("red-blue-rings-in-24.svg", &files[1]);
+    assert!(
+        stdout(&output).contains("(rings-in, 24x24, 12 stripes, no crop)"),
         "{}",
         stdout(&output)
     );

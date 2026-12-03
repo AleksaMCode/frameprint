@@ -244,6 +244,11 @@ describe("the main window", () => {
     await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([255, 0, 0, 255]);
     expect(pixelAt(0.5, 0.1)).toEqual([0, 0, 255, 255]);
     expect(pixelAt(0, 0)[3]).toBe(0);
+    // From the edge in: the other way round.
+    await page.getByRole("combobox", { name: "Shape" }).selectOptions("rings-in");
+    await expect.poll(() => pixelAt(0.5, 0.5)).toEqual([0, 0, 255, 255]);
+    expect(pixelAt(0.5, 0.1)).toEqual([255, 0, 0, 255]);
+    expect(shape()).toBe(1);
 
     await page.getByRole("combobox", { name: "Shape" }).selectOptions("strip");
     await page.getByRole("combobox", { name: "Size" }).selectOptions("a3");
@@ -480,6 +485,7 @@ describe("the main window", () => {
       ["strip", "Strip · side by side"],
       ["wheel", "Wheel · around a circle"],
       ["rings", "Rings · from the centre out"],
+      ["rings-in", "Rings · from the edge in"],
     ]);
 
     // Tab from the stripe count lands on it.
