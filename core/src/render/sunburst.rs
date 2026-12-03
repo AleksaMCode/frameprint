@@ -211,6 +211,25 @@ mod tests {
     }
 
     #[test]
+    fn a_sunburst_smaller_than_a_pixel_still_shows() {
+        // One colour on 1 × 1 with a 20% hole: the pixel's centre is in the
+        // hole and its corners are beyond the rim, yet the ring between them
+        // covers about three quarters of it (π × (0.5² − 0.1²) ≈ 0.75).
+        let image = sunburst(&[RED], 1, 1, 20).unwrap();
+        assert_eq!(image.pixel(0, 0), Some(RED));
+        let alpha = image.alpha(0, 0).unwrap();
+        assert!((150..230).contains(&alpha), "{alpha}");
+        // A ring edge alone, away from the centre and the 12 o'clock seam: a
+        // pixel the hole's edge (radius 4.2) crosses, and one the rim (10.5) runs through the middle of,
+        // are both partly covered.
+        let image = sunburst(&[RED], 21, 21, 40).unwrap();
+        for (x, y) in [(7, 7), (2, 3)] {
+            let alpha = image.alpha(x, y).unwrap();
+            assert!(alpha > 0 && alpha < 255, "({x}, {y}): {alpha}");
+        }
+    }
+
+    #[test]
     fn invalid_sunbursts_are_refused() {
         assert!(matches!(sunburst(&[], 4, 4, 0), Err(Error::NoColours)));
         assert!(matches!(
