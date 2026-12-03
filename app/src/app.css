@@ -363,8 +363,61 @@ dialog.about {
   box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
 }
 
+/* Opening fades the panel in while it grows from 96%, with the dimmed
+   backdrop fading in too; closing plays it back, a little faster. `display`
+   and `overlay` transition discretely, so the panel stays shown, on top,
+   until it has faded out, whichever way it was closed (Esc, Close, a click
+   outside). Without @starting-style support it simply appears, as before. */
+dialog.about,
+dialog.about::backdrop {
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.14s;
+  transition-timing-function: ease-in;
+  transition-behavior: allow-discrete;
+}
+
+dialog.about {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+dialog.about[open] {
+  opacity: 1;
+  transform: none;
+}
+
 dialog.about::backdrop {
   background: rgb(0 0 0 / 0.45);
+  opacity: 0;
+}
+
+dialog.about[open]::backdrop {
+  opacity: 1;
+}
+
+dialog.about[open],
+dialog.about[open]::backdrop {
+  transition-duration: 0.18s;
+  transition-timing-function: ease-out;
+}
+
+@starting-style {
+  dialog.about[open] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+
+  dialog.about[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* No movement for people who ask the system for less: open and close at once. */
+@media (prefers-reduced-motion: reduce) {
+  dialog.about,
+  dialog.about::backdrop {
+    transition: none;
+  }
 }
 
 .about-body {

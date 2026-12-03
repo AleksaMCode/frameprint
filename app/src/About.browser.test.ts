@@ -1,7 +1,7 @@
 // The About panel, mounted on its own in Chromium with a fake backend.
 
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { page, userEvent } from "vitest/browser";
+import { cdp, page, userEvent } from "vitest/browser";
 import { cleanup, render } from "vitest-browser-svelte";
 import About from "./About.svelte";
 import { ABOUT, FakeBackend } from "./test/backend";
@@ -21,6 +21,20 @@ afterEach(async () => {
   backend.uninstall();
 });
 
+/** The panel's `<dialog>`. */
+function panel(): HTMLDialogElement {
+  const dialog = document.querySelector("dialog.about");
+  if (!(dialog instanceof HTMLDialogElement)) {
+    throw new Error("the About panel is not mounted");
+  }
+  return dialog;
+}
+
+/** Chrome DevTools, typed as far as these tests use it. */
+const devTools = cdp as unknown as () => {
+  send: (method: string, params: object) => Promise<unknown>;
+};
+
 /** Mounts the panel, opened. */
 async function openPanel(): Promise<void> {
   await render(About, { open: true });
@@ -32,6 +46,59 @@ describe("the About panel", () => {
     await render(About, { open: false });
     await expect.element(page.getByRole("dialog")).not.toBeInTheDocument();
     expect(backend.sent("about")).toHaveLength(0);
+  });
+
+  it("fades and grows in when opened, and fades out when closed", async () => {
+    await render(About, { open: true });
+    const dialog = panel();
+    /** The running transitions on `pseudo` ("" for the panel), with their lengths. */
+    const running = (pseudo: string): Record<string, unknown>[] =>
+      document
+        .getAnimations()
+        .filter((animation) => {
+          const effect = animation.effect as KeyframeEffect | null;
+          return effect?.target === dialog && (effect.pseudoElement ?? "") === pseudo;
+        })
+        .map((animation) => ({
+          property: (animation as CSSTransition).transitionProperty,
+          duration: animation.effect?.getTiming().duration,
+        }));
+    expect(running("")).toEqual(
+      expect.arrayContaining([
+        { property: "opacity", duration: 180 },
+        { property: "transform", duration: 180 },
+      ]),
+    );
+    expect(running("::backdrop")).toContainEqual({ property: "opacity", duration: 180 });
+    // It ends fully shown, at full size.
+    await expect.poll(() => getComputedStyle(dialog).opacity).toBe("1");
+    expect(getComputedStyle(dialog).transform).toBe("none");
+    await expect.poll(() => running("")).toEqual([]);
+
+    // Closing (here with Esc) fades it out, a little faster, and only then
+    // hides it.
+    await userEvent.keyboard("{Escape}");
+    expect(dialog.open).toBe(false);
+    expect(running("")).toContainEqual({ property: "opacity", duration: 140 });
+    expect(getComputedStyle(dialog).display).toBe("block");
+    await expect.poll(() => getComputedStyle(dialog).display).toBe("none");
+  });
+
+  it("opens and closes at once when the system asks for less motion", async () => {
+    const session = devTools();
+    await session.send("Emulation.setEmulatedMedia", {
+      features: [{ name: "prefers-reduced-motion", value: "reduce" }],
+    });
+    try {
+      await render(About, { open: true });
+      const dialog = panel();
+      expect(dialog.getAnimations()).toEqual([]);
+      expect(getComputedStyle(dialog).opacity).toBe("1");
+      await userEvent.keyboard("{Escape}");
+      expect(getComputedStyle(dialog).display).toBe("none");
+    } finally {
+      await session.send("Emulation.setEmulatedMedia", { features: [] });
+    }
   });
 
   it("shows the version, commit, author, licence and system", async () => {
