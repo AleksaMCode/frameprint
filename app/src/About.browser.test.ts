@@ -117,9 +117,7 @@ describe("the About panel", () => {
     const log = page.getByRole("definition").filter({ hasText: "frameprint.log" });
     await expect
       .element(log)
-      .toMatchTextContent(
-        /^~\\AppData\\Local\\io\.github\.aleksamcode\.frameprint\\logs\\frameprint\.log\s+Show$/,
-      );
+      .toMatchTextContent(/^~\\AppData\\Local\\frameprint\\logs\\frameprint\.log\s+Show$/);
     await log.getByRole("button", { name: "Show" }).click();
     expect(backend.sent("show_log")).toHaveLength(1);
 

@@ -93,8 +93,8 @@ export const ABOUT: AboutInfo = {
       licence: "LGPL 3.0 or later",
     },
   },
-  logFile: "~\\AppData\\Local\\io.github.aleksamcode.frameprint\\logs\\frameprint.log",
-  details: "frameprint 0.1.0 (commit 72bc3d623c98)\nLicence: MIT",
+  logFile: "~\\AppData\\Local\\frameprint\\logs\\frameprint.log",
+  details: "frameprint 0.1.0 (commit 72bc3d623c98)\nSystem: windows x86_64",
 };
 
 export class FakeBackend {

@@ -68,7 +68,7 @@ impl AboutInfo {
     /// none was found, and the log file.
     pub fn new(ffmpeg: Result<&Ffmpeg, &str>, log_file: Option<&Path>) -> Self {
         let log_file = log_file.map(|file| hide_home(&file.display().to_string()));
-        let mut details = format!("{} {}", about::NAME, about::details(ffmpeg));
+        let mut details = format!("{} {}", about::NAME, about::report(ffmpeg));
         if let Some(file) = &log_file {
             details.push_str("\nLog: ");
             details.push_str(file);
@@ -189,6 +189,15 @@ mod tests {
         assert!(
             details.contains("FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/b19b76de55")
         );
+        // Only what a bug report needs: the issue it goes into already has
+        // the author, licence and links.
+        for left_out in ["Author:", "Licence:", "Repository:", "Report a problem:"] {
+            assert!(
+                !details.contains(left_out),
+                "{left_out} in
+{details}"
+            );
+        }
         assert_eq!(value["logFile"], "logs/frameprint.log");
         assert!(details.ends_with("\nLog: logs/frameprint.log"), "{details}");
 

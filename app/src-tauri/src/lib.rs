@@ -202,3 +202,27 @@ pub fn run() -> tauri::Result<()> {
         ])
         .run(tauri::generate_context!())
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use tauri::utils::config::AppDirectoriesOverride;
+
+    #[test]
+    #[expect(
+        clippy::disallowed_types,
+        reason = "tauri::generate_context! builds lookup tables with HashMap; nothing depends on their order"
+    )]
+    fn the_apps_folders_are_named_frameprint() {
+        // Not the identifier (io.github.aleksamcode.frameprint), which Tauri
+        // would otherwise name them after: the logs and the webview's data
+        // go in one folder named like the app, e.g. %LOCALAPPDATA%\frameprint.
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        assert_eq!(
+            context.config().app.app_directories_override,
+            Some(AppDirectoriesOverride::Root(PathBuf::from(
+                "$LOCALDATA/frameprint"
+            )))
+        );
+    }
+}

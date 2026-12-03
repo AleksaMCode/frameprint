@@ -9,6 +9,7 @@
     "frontendDist": "../dist"
   },
   "app": {
+    "appDirectoriesOverride": "$LOCALDATA/frameprint",
     "windows": [
       {
         "label": "main",

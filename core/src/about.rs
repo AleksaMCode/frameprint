@@ -229,16 +229,27 @@ pub(crate) fn shorten_home_in(text: &str, home: Option<&Path>) -> String {
     text
 }
 
-/// Everything above as plain text, for `--version` and bug reports. The
-/// first line is the version; `ffmpeg` is the FFmpeg in use, or why none
-/// could be found. Paths in the home folder start with `~`, in the FFmpeg
-/// path and in the reason it could not be used alike.
+/// Everything above as plain text, for `--version`: the [`report`] with the
+/// author, licence and links after its first line.
 pub fn details(ffmpeg: Result<&Ffmpeg, &str>) -> String {
-    let mut lines = vec![version_line()];
+    let report = report(ffmpeg);
+    let (version, rest) = report.split_once('\n').unwrap_or((&report, ""));
+    let mut lines = vec![version.to_owned()];
     lines.extend(authors().map(|author| format!("Author: {author}")));
     lines.push(format!("Licence: {LICENCE}"));
     lines.push(format!("Repository: {REPOSITORY}"));
     lines.push(format!("Report a problem: {ISSUES}"));
+    lines.push(rest.to_owned());
+    lines.join("\n")
+}
+
+/// What a bug report needs, as plain text: the version (the first line),
+/// the system and `ffmpeg`, the FFmpeg in use or why none could be found.
+/// Not the author, licence or links, which the report's reader already has.
+/// Paths in the home folder start with `~`, in the FFmpeg path and in the
+/// reason it could not be used alike.
+pub fn report(ffmpeg: Result<&Ffmpeg, &str>) -> String {
+    let mut lines = vec![version_line()];
     lines.push(format!("System: {}", system()));
     match ffmpeg {
         Ok(ffmpeg) => {
@@ -372,6 +383,41 @@ mod tests {
             missing.ends_with("FFmpeg: not found: ffmpeg not found next to the program or on PATH")
         );
         assert!(!missing.contains("FFmpeg source"));
+    }
+
+    #[test]
+    fn a_report_leaves_out_the_author_licence_and_links() {
+        let ffmpeg = Ffmpeg::new(
+            PathBuf::from("bin/ffmpeg"),
+            &info("n9.1-7-gb19b76de55", "--enable-version3"),
+            true,
+        );
+        let text = report(Ok(&ffmpeg));
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines,
+            [
+                version_line().as_str(),
+                &format!("System: {}", system()),
+                &format!(
+                    "FFmpeg: n9.1-7-gb19b76de55 (bundled, LGPL 3.0 or later) at {}",
+                    Path::new("bin/ffmpeg").display()
+                ),
+                "FFmpeg source: https://github.com/FFmpeg/FFmpeg/tree/b19b76de55",
+            ]
+        );
+        // `--version` adds them after the version, keeping the rest in order.
+        let details = details(Ok(&ffmpeg));
+        let (version, rest) = text.split_once('\n').unwrap();
+        assert!(
+            details.starts_with(&format!("{version}\nAuthor: ")),
+            "{details}"
+        );
+        assert!(details.ends_with(&format!("/issues\n{rest}")), "{details}");
+        assert_eq!(
+            report(Err("none")).lines().last(),
+            Some("FFmpeg: not found: none")
+        );
     }
 
     #[test]
