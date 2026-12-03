@@ -198,13 +198,17 @@ impl Options {
     }
 }
 
-/// Frames at `rate` in `duration_ms` milliseconds, rounded, at least 1.
-fn frames_in(duration_ms: u64, rate: video::Rational) -> u64 {
+/// Frames at `rate` that start before `duration_ms` milliseconds, at least 1.
+///
+/// Frame `n` shows time `n / rate` (see [`FrameRequest::frame_rate`]), so
+/// these are the frames with `n / rate < duration`: the duration times the
+/// rate, rounded up. A frame exactly at the end belongs to what comes after
+/// it. Worked out exactly in whole numbers, so it can stop decoding at the
+/// end itself, not only estimate progress.
+fn frames_before(duration_ms: u64, rate: video::Rational) -> u64 {
     let num = u128::from(duration_ms) * u128::from(rate.num);
     let den = u128::from(rate.den) * 1000;
-    u64::try_from((num * 2 + den) / (den * 2))
-        .unwrap_or(u64::MAX)
-        .max(1)
+    u64::try_from(num.div_ceil(den)).unwrap_or(u64::MAX).max(1)
 }
 
 /// Frame rate that gives exactly `stripes` frames over `duration_ms`
@@ -506,7 +510,7 @@ impl Decoding {
         let (frame_rate, expected, keyframes_only) = match options.mode {
             Mode::Full if trimmed => (
                 info.frame_rate,
-                frames_in(duration_ms, info.frame_rate),
+                frames_before(duration_ms, info.frame_rate),
                 None,
             ),
             Mode::Full => (info.frame_rate, info.expected_frames(), None),
@@ -537,8 +541,9 @@ impl Decoding {
             // Seeking before decoding is exact: frames before the start are
             // decoded but not output, and time starts again at 0 there.
             start_ms: (self.start_ms > 0).then_some(self.start_ms),
-            // A full render stops after the trimmed part's frames; a quick
-            // one stops at its duration (see `FrameRequest::keyframes_only`).
+            // A full render stops after the last frame before the end
+            // (`frames_before` counts them exactly); a quick one stops at its
+            // duration (see `FrameRequest::keyframes_only`).
             frame_limit: (self.trimmed && self.keyframes_only.is_none())
                 .then(|| u32::try_from(self.expected).unwrap_or(u32::MAX)),
             keyframes_only: self.keyframes_only,
@@ -905,15 +910,23 @@ mod tests {
     }
 
     #[test]
-    fn frames_in_a_trimmed_part_are_counted_at_the_rate() {
+    fn every_frame_before_the_end_of_a_trimmed_part_is_counted() {
         let rate = |num, den| video::Rational { num, den };
-        assert_eq!(frames_in(2000, rate(24, 1)), 48);
-        assert_eq!(frames_in(1000, rate(24_000, 1001)), 24);
-        // 8879 s at 23.976 fps: 212 883.1 frames.
-        assert_eq!(frames_in(8_879_000, rate(24_000, 1001)), 212_883);
-        // Halves round up; nothing is still one frame.
-        assert_eq!(frames_in(500, rate(3, 1)), 2);
-        assert_eq!(frames_in(0, rate(24, 1)), 1);
+        assert_eq!(frames_before(2000, rate(24, 1)), 48);
+        // 23.976 frames in a second: frame 23 is at 0.959 s, frame 24 after
+        // the end.
+        assert_eq!(frames_before(1000, rate(24_000, 1001)), 24);
+        // 8879 s at 23.976 fps: 212 883.1 frames, so frame 212 883 at
+        // 8878.996 s is still inside.
+        assert_eq!(frames_before(8_879_000, rate(24_000, 1001)), 212_884);
+        // At 1 fps, frames at 0 s and 1 s start before 1.25 s, and before
+        // 1.001 s; one exactly at the end does not count.
+        assert_eq!(frames_before(1250, rate(1, 1)), 2);
+        assert_eq!(frames_before(1001, rate(1, 1)), 2);
+        assert_eq!(frames_before(1000, rate(1, 1)), 1);
+        assert_eq!(frames_before(500, rate(3, 1)), 2);
+        // Nothing is still one frame.
+        assert_eq!(frames_before(0, rate(24, 1)), 1);
     }
 
     #[test]

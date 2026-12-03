@@ -740,6 +740,79 @@ fn a_quick_trim_keeps_its_own_timeline_between_keyframes() {
 }
 
 #[test]
+fn a_trim_keeps_every_frame_before_its_end_and_none_at_it() {
+    let Some(tools) = tools() else { return };
+    // One frame a second: red at 0 s, blue at 1 s, lime at 2 s.
+    let clip = tools.make_clip(
+        "one-a-second.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=red:s=64x36:r=1:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=blue:s=64x36:r=1:d=1",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=lime:s=64x36:r=1:d=1",
+            "-filter_complex",
+            "[0][1][2]concat=n=3:v=1",
+            "-c:v",
+            "ffv1",
+            "-r",
+            "1",
+        ],
+    );
+    // Named by the strongest channel: YUV moves the colours a little.
+    let name = |colour: &str| {
+        let channel = |at: usize| u8::from_str_radix(&colour[at..at + 2], 16).unwrap();
+        let (r, g, b) = (channel(1), channel(3), channel(5));
+        if r > g.max(b) {
+            "red"
+        } else if g > b {
+            "lime"
+        } else {
+            "blue"
+        }
+    };
+    // With more stripes than frames, each frame's stripes show it: one
+    // frame repeats, two split the stripes between them.
+    for (start, end, expected) in [
+        ("0", "1.25s", ["red", "red", "blue", "blue"]),
+        ("0", "1.001s", ["red", "red", "blue", "blue"]),
+        ("0", "1s", ["red"; 4]),
+        ("1s", "2.5s", ["blue", "blue", "lime", "lime"]),
+        ("1s", "2s", ["blue"; 4]),
+    ] {
+        let (_, files) = tools.outputs(
+            &clip,
+            &["one-a-second.json"],
+            &[
+                "--start",
+                start,
+                "--end",
+                end,
+                "--stripes",
+                "4",
+                "--crop",
+                "off",
+            ],
+        );
+        let json: serde_json::Value = serde_json::from_slice(&files[0]).unwrap();
+        let colours: Vec<&str> = json["stripes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|stripe| name(stripe["colour"].as_str().unwrap()))
+            .collect();
+        assert_eq!(colours, expected, "from {start} to {end}");
+    }
+}
+
+#[test]
 fn a_trim_that_leaves_nothing_is_an_error() {
     let Some(tools) = tools() else { return };
     let clip = four_colours(&tools);
