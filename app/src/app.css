@@ -53,14 +53,33 @@ main.dragging .frame {
   outline-offset: -12px;
 }
 
+/* The sidebar always keeps room for its scrollbar, inside its right padding
+   (8 px of room and 8 px of padding make the 16 px on the left), so opening a
+   section or showing more settings never moves the controls when the
+   scrollbar appears. The scrollbar is drawn slim, at a width of its own, as
+   the system's (17 px on Windows, none with overlay scrollbars) differs. */
 aside {
   display: flex;
   flex-direction: column;
   gap: 12px;
-  padding: 20px 16px;
+  padding: 20px 8px 20px 16px;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   background: var(--panel);
   border-right: 1px solid var(--line);
+}
+
+aside::-webkit-scrollbar {
+  width: 8px;
+}
+
+aside::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--line);
+}
+
+aside::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
 }
 
 /* When the controls are taller than the window the sidebar scrolls; without

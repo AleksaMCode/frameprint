@@ -357,6 +357,23 @@ describe("the main window", () => {
     await expect.element(advanced).not.toHaveClass("invalid");
   });
 
+  it("keeps the controls in place when the sidebar starts to scroll", async () => {
+    await page.viewport(1200, 700);
+    await openFilm();
+    const sidebar = page.getByRole("complementary").element();
+    const colour = page.getByRole("combobox", { name: "Stripe colour" }).element();
+    const before = colour.getBoundingClientRect();
+    expect(sidebar.scrollHeight).toBeLessThanOrEqual(sidebar.clientHeight);
+    // Room for the scrollbar is kept inside the padding, as wide as the
+    // padding on the left.
+    expect(colour.getBoundingClientRect().left - sidebar.getBoundingClientRect().left).toBe(16);
+    expect(sidebar.getBoundingClientRect().width - 1 - sidebar.clientWidth).toBe(8);
+    await openAdvanced();
+    expect(sidebar.scrollHeight).toBeGreaterThan(sidebar.clientHeight);
+    const after = colour.getBoundingClientRect();
+    expect([after.left, after.width]).toEqual([before.left, before.width]);
+  });
+
   it("flags an invalid stripe count and does not render it", async () => {
     await openFilm();
     await openAdvanced();
