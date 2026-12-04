@@ -13,7 +13,7 @@
 
 use std::ffi::OsString;
 use std::ops::ControlFlow;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::ThreadId;
@@ -111,11 +111,52 @@ fn red_clip(tools: &Tools, dir: &Path) -> PathBuf {
     path
 }
 
+/// The drive `path` is on, on Windows.
+fn drive(path: &Path) -> Option<Component<'_>> {
+    path.components()
+        .next()
+        .filter(|c| matches!(c, Component::Prefix(_)))
+}
+
+/// `path` reached through a folder with a space in its name, made in `dir`,
+/// and back out of it: the same file, but a path that the log must quote,
+/// as for a checkout in such a folder. `path` as it is when the two are on
+/// different drives, where no such path leads.
+fn through_a_space(dir: &Path, path: &Path) -> PathBuf {
+    let spaced = dir.join("tools here");
+    std::fs::create_dir_all(&spaced).unwrap();
+    if drive(&spaced) != drive(path) {
+        return path.to_path_buf();
+    }
+    // The folders from the root down, with any `..` taken back.
+    let named = |path: &Path| {
+        let mut names = Vec::new();
+        for component in path.components() {
+            match component {
+                Component::Normal(name) => names.push(name.to_owned()),
+                Component::ParentDir => {
+                    names.pop();
+                }
+                _ => {}
+            }
+        }
+        names
+    };
+    let mut through = spaced.clone();
+    through.extend(named(&spaced).iter().map(|_| ".."));
+    through.extend(named(path));
+    through
+}
+
 #[test]
 fn a_render_and_a_save_are_logged() {
     let _turn = keep_lines();
     let Some((tools, dir)) = tools() else { return };
     let clip = red_clip(&tools, dir.path());
+    let tools = Tools {
+        ffmpeg: through_a_space(dir.path(), &tools.ffmpeg),
+        ffprobe: through_a_space(dir.path(), &tools.ffprobe),
+    };
 
     let mut options = Options::new(4);
     options.crop = CropMode::Off;
@@ -134,13 +175,14 @@ fn a_render_and_a_save_are_logged() {
         clip.display()
     );
     assert_eq!(lines.first(), Some(&expected_start), "{lines:#?}");
-    // The commands are given whole, with the path that has a space quoted.
+    // The commands are given whole, with the paths that have a space
+    // quoted: the clip's, and here the tools' too.
     let ran = |tool: Tool| {
         lines.iter().any(|line| {
             line.starts_with(&format!(
                 "DEBUG running {}",
-                tools_path(&tools, tool).display()
-            )) && line.contains(&format!("{:?}", format!("file:{}", clip.display())))
+                shown(&tools_path(&tools, tool).display().to_string())
+            )) && line.contains(&shown(&format!("file:{}", clip.display())))
         })
     };
     assert!(ran(Tool::Ffprobe), "{lines:#?}");
@@ -167,6 +209,30 @@ fn a_render_and_a_save_are_logged() {
         Some(&format!("INFO saved {}", saved.display())),
         "{lines:#?}"
     );
+}
+
+/// A part of a logged command as the log writes it: quoted when it is empty
+/// or holds a space or a quote, as it is otherwise.
+fn shown(part: &str) -> String {
+    if part.is_empty() || part.contains(|c: char| c.is_whitespace() || c == '"') {
+        format!("{part:?}")
+    } else {
+        part.to_owned()
+    }
+}
+
+#[test]
+fn parts_of_a_command_are_quoted_only_when_they_need_it() {
+    assert_eq!(shown("ffmpeg"), "ffmpeg");
+    assert_eq!(shown(r"C:\tools\ffmpeg.exe"), r"C:\tools\ffmpeg.exe");
+    // Quoted as Rust writes strings, so backslashes are doubled.
+    assert_eq!(
+        shown(r"C:\my tools\ffmpeg.exe"),
+        r#""C:\\my tools\\ffmpeg.exe""#
+    );
+    assert_eq!(shown("/my tools/ffmpeg"), r#""/my tools/ffmpeg""#);
+    assert_eq!(shown("say \"hi\""), r#""say \"hi\"""#);
+    assert_eq!(shown(""), r#""""#);
 }
 
 fn tools_path(tools: &Tools, tool: Tool) -> &Path {
