@@ -66,7 +66,13 @@ jobs:
       # WebKitGTK to compile the app; FUSE and `file` for the AppImage tools.
       - name: Install Linux libraries for the app
         if: runner.os == 'Linux'
+        timeout-minutes: 10
         run: |
+          # A stalled mirror is dropped after 30 s and the download tried
+          # again, for every apt call in this job; the step's timeout stops
+          # a mirror that stays broken.
+          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' |
+            sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev libfuse2 file
 
