@@ -27,7 +27,7 @@ use std::fmt;
 use std::path::Path;
 use std::str::FromStr;
 
-use super::{Crop, Error, Frame, FrameRequest, VideoInfo, read_frames};
+use super::{Crop, Error, Frame, FrameRequest, Part, VideoInfo, read_frames};
 use crate::colour::Srgb8;
 
 /// Average brightness (0 to 255) above which a row or column counts as
@@ -287,7 +287,11 @@ fn sample(
         start_ms: Some(start_ms),
         frame_limit: Some(FRAMES_PER_SAMPLE),
         keyframes_only,
-        within_ms: span_ms,
+        within: span_ms.map(|(start_ms, end_ms)| Part {
+            start_ms,
+            end_ms,
+            clock: info.clock,
+        }),
     };
     let found = match picture_in(ffmpeg, &request(Some(info.duration_ms())))? {
         Decoded::Frames(found) => found,
@@ -507,6 +511,7 @@ mod tests {
             frame_rate: crate::video::Rational { num: 24, den: 1 },
             duration: 7200.0,
             frame_count: None,
+            clock: None,
         };
         // The whole video: as before.
         assert_eq!(sample_times_in(&info, None), sample_times_ms(7200.0));
@@ -709,6 +714,7 @@ mod tests {
             frame_rate: crate::video::Rational { num: 24, den: 1 },
             duration: 10.0,
             frame_count: None,
+            clock: None,
         };
         let err =
             detect_crop(Path::new("no-such-ffmpeg"), Path::new("x.mkv"), &info, None).unwrap_err();

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Stdio};
 use std::thread::JoinHandle;
 
-use super::{Error, Rational, command_line, input_arg, tail};
+use super::{Clock, Error, Rational, command_line, input_arg, tail};
 use crate::colour::Srgb8;
 use crate::ffmpeg::{self, Tool};
 
@@ -28,6 +28,21 @@ pub struct Crop {
     pub x: u32,
     /// Top edge.
     pub y: u32,
+}
+
+/// A part of a video to take frames from: `start_ms..end_ms` from its
+/// beginning, on the stream's `clock`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Part {
+    /// Where the part starts; a frame at exactly this time is in it.
+    pub start_ms: u64,
+    /// Where the part ends; a frame at exactly this time is not in it.
+    pub end_ms: u64,
+    /// The stream's clock (from [`crate::video::probe`]), with which the
+    /// part's edges become the stream's own timestamps exactly. Without it
+    /// they are given in microseconds, which FFmpeg rounds to the nearest
+    /// tick.
+    pub clock: Option<Clock>,
 }
 
 /// How `ffmpeg` should decode a video for analysis.
@@ -76,11 +91,11 @@ pub struct FrameRequest {
     /// kept (see there), so it shows until the next keyframe's own time, and
     /// a start after a video's last keyframe still gives frames.
     pub keyframes_only: Option<u64>,
-    /// Use only source frames from this part of the video, as `start..end`
-    /// milliseconds from its beginning; the rest are dropped before anything
-    /// else happens to them. With `keyframes_only` and `start_ms`, this keeps
-    /// the keyframe at or before the start from coming from outside the part.
-    pub within_ms: Option<(u64, u64)>,
+    /// Use only source frames from this part of the video; the rest are
+    /// dropped before anything else happens to them. With `keyframes_only`
+    /// and `start_ms`, this keeps the keyframe at or before the start from
+    /// coming from outside the part.
+    pub within: Option<Part>,
 }
 
 impl FrameRequest {
@@ -127,25 +142,35 @@ impl FrameRequest {
     /// down to the chroma grid of subsampled video, so on 4:2:0 video a crop
     /// at row 15 would really start at row 14 and keep a letterbox row.
     ///
-    /// With [`within_ms`](Self::within_ms), a `trim` filter comes first. Its
-    /// times count from the seek point, so the part's start is usually
-    /// negative. Both edges are moved half a millisecond earlier: FFmpeg
-    /// rounds times to the stream's own clock, which could otherwise drop a
-    /// keyframe exactly at the start or keep a frame exactly at the end.
+    /// With [`within`](Self::within), a `trim` filter comes first, keeping
+    /// exactly the frames from the part's start up to, not including, its
+    /// end. It compares the stream's own timestamps, which FFmpeg counts
+    /// from the file's start and, after a seek, from the seek point, so the
+    /// part's start is usually negative (see [`trim_edges`]). Given in
+    /// seconds, FFmpeg would round each edge to the nearest tick instead:
+    /// on a microsecond clock a keyframe a quarter of a millisecond before
+    /// the start would be kept, and one that far before the end dropped.
     pub fn filter(&self) -> String {
         let chain = self.chain();
-        match self.within_ms {
-            Some((from, to)) => {
-                let seek = i128::from(self.start_ms.unwrap_or(0));
-                let edge = |ms: u64| signed_seconds((i128::from(ms) - seek) * 1000 - 500);
-                format!("trim=start={}:end={},{chain}", edge(from), edge(to))
-            }
-            None => chain,
+        let Some(part) = self.within else {
+            return chain;
+        };
+        let seek_ms = self.start_ms.unwrap_or(0);
+        if let Some(clock) = part.clock {
+            let (start, end) = trim_edges(clock, seek_ms, part);
+            format!("trim=start_pts={start}:end_pts={end},{chain}")
+        } else {
+            let edge = |ms: u64| signed_seconds((i128::from(ms) - i128::from(seek_ms)) * 1000);
+            format!(
+                "trim=start={}:end={},{chain}",
+                edge(part.start_ms),
+                edge(part.end_ms)
+            )
         }
     }
 
     /// [`filter`](Self::filter) without the `trim` for
-    /// [`within_ms`](Self::within_ms).
+    /// [`within`](Self::within).
     fn chain(&self) -> String {
         let crop = self
             .crop
@@ -228,6 +253,44 @@ impl FrameRequest {
         }
         Ok(args)
     }
+}
+
+/// The first and the last-plus-one timestamp, in ticks of `clock`, of the
+/// frames in `part` once decoding starts at `seek_ms`.
+///
+/// FFmpeg moves every timestamp back by the seek plus the file's start
+/// time, turned into ticks rounded to the nearest, halves away from 0 (as
+/// `av_rescale_q` does), so a frame `t` microseconds into the video gets
+/// `ticks(t + file start) − ticks(seek + file start)`. A tick count is
+/// whole, so it is at or after the part's start exactly when it is at or
+/// after that start in ticks rounded up, and likewise before its end.
+fn trim_edges(clock: Clock, seek_ms: u64, part: Part) -> (i128, i128) {
+    let Rational { num, den } = clock.time_base;
+    // Microseconds from the file's start as a fraction of ticks:
+    // t µs × den / (num × 1 000 000).
+    let ticks = |ms: u64| {
+        let micros = i128::from(ms) * 1000 + i128::from(clock.start_us);
+        (micros * i128::from(den), i128::from(num) * 1_000_000)
+    };
+    let (shift, per_tick) = ticks(seek_ms);
+    let shift = round_half_away(shift, per_tick);
+    let edge = |ms: u64| {
+        let (value, per_tick) = ticks(ms);
+        div_ceil(value, per_tick) - shift
+    };
+    (edge(part.start_ms), edge(part.end_ms))
+}
+
+/// `value / divisor` rounded up; `divisor` is positive.
+fn div_ceil(value: i128, divisor: i128) -> i128 {
+    value.div_euclid(divisor) + i128::from(value.rem_euclid(divisor) != 0)
+}
+
+/// `value / divisor` rounded to the nearest, halves away from 0; `divisor`
+/// is positive.
+fn round_half_away(value: i128, divisor: i128) -> i128 {
+    let away = (value.abs() * 2 + divisor) / (divisor * 2);
+    if value < 0 { -away } else { away }
 }
 
 /// Milliseconds as FFmpeg seconds with exactly three decimals, e.g. `83.045`.
@@ -324,7 +387,7 @@ impl<R: Read> FrameReader<R> {
             start_ms: None,
             frame_limit: None,
             keyframes_only: None,
-            within_ms: None,
+            within: None,
         };
         Ok(Self {
             frame_bytes: probe.frame_bytes()?,
@@ -555,7 +618,7 @@ mod tests {
             start_ms: None,
             frame_limit: None,
             keyframes_only: None,
-            within_ms: None,
+            within: None,
         }
     }
 
@@ -712,35 +775,125 @@ mod tests {
         );
     }
 
+    /// The part from `from` to `to` ms on a clock of `time_base` ticks
+    /// from a file starting at `start_us`.
+    fn part(from: u64, to: u64, time_base: (u32, u32), start_us: i64) -> Part {
+        Part {
+            start_ms: from,
+            end_ms: to,
+            clock: Some(Clock {
+                time_base: Rational {
+                    num: time_base.0,
+                    den: time_base.1,
+                },
+                start_us,
+            }),
+        }
+    }
+
     #[test]
     fn frames_outside_a_part_are_dropped_first() {
-        // A sample at 4.8 s of the part 4 s to 8 s: times count from the
-        // seek point, and both edges move half a millisecond earlier.
+        // A sample at 4.8 s of the part 4 s to 8 s on a millisecond clock:
+        // times count from the seek point.
         let sample = FrameRequest {
             start_ms: Some(4800),
             frame_limit: Some(3),
             keyframes_only: Some(8000),
-            within_ms: Some((4000, 8000)),
+            within: Some(part(4000, 8000, (1, 1000), 0)),
             ..request()
         };
         assert_eq!(
             sample.filter(),
-            "trim=start=-0.800500:end=3.199500,\
+            "trim=start_pts=-800:end_pts=3200,\
              scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24,\
              tpad=stop_mode=clone:stop_duration=12.800,fps=30000/1001:round=up:start_time=0,\
              trim=duration=8.000"
         );
         // Without a seek, times count from the video's start.
         let whole = FrameRequest {
-            within_ms: Some((1000, 2500)),
+            within: Some(part(1000, 2500, (1, 90000), 0)),
             ..request()
         };
         assert_eq!(
             whole.filter(),
-            "trim=start=0.999500:end=2.499500,\
+            "trim=start_pts=90000:end_pts=225000,\
              fps=30000/1001:start_time=0:eof_action=pass,scale=4:2:flags=area+accurate_rnd+bitexact,format=rgb24"
         );
+        // Without a clock, the edges are exact microseconds.
+        let unknown = FrameRequest {
+            start_ms: Some(4800),
+            within: Some(Part {
+                clock: None,
+                ..part(4000, 8000, (1, 1), 0)
+            }),
+            ..request()
+        };
+        assert!(
+            unknown
+                .filter()
+                .starts_with("trim=start=-0.800000:end=3.200000,fps="),
+            "{}",
+            unknown.filter()
+        );
         assert!(request().filter().starts_with("fps="));
+    }
+
+    #[test]
+    fn a_part_s_edges_keep_exactly_the_frames_inside_it() {
+        // A microsecond clock, the part 1 s to 2 s, a seek to 1 s: the
+        // seek moves times back by 1 000 000 ticks. A keyframe 250 µs
+        // before the start (at -250) is out, one 250 µs before the end (at
+        // 999 750) in; at exactly the start in, at exactly the end out.
+        let edges = |seek_ms: u64, part: Part| trim_edges(part.clock.unwrap(), seek_ms, part);
+        assert_eq!(
+            edges(1000, part(1000, 2000, (1, 1_000_000), 0)),
+            (0, 1_000_000)
+        );
+        // The same without a seek.
+        assert_eq!(
+            edges(0, part(1000, 2000, (1, 1_000_000), 0)),
+            (1_000_000, 2_000_000)
+        );
+        // Ticks of 1/25 s, 40 ms: an edge between ticks becomes the first
+        // tick after it. A seek to 4.83 s (120.75 ticks) moves times back by
+        // 121 ticks, to 4.81 s (120.25) by 120, to 4.86 s (121.5) by 122.
+        assert_eq!(
+            edges(4830, part(4010, 4830, (1, 25), 0)),
+            (101 - 121, 121 - 121)
+        );
+        assert_eq!(
+            edges(4810, part(4000, 4810, (1, 25), 0)),
+            (100 - 120, 121 - 120)
+        );
+        assert_eq!(
+            edges(4860, part(4000, 4860, (1, 25), 0)),
+            (100 - 122, 122 - 122)
+        );
+        // MPEG-TS: 90 kHz from a file starting at 1.44 s, which FFmpeg
+        // counts from.
+        assert_eq!(
+            edges(4830, part(4000, 8000, (1, 90000), 1_440_000)),
+            (-74_700, 285_300)
+        );
+        // A file starting before 0, on ticks of 1001/24000 s: FFmpeg moves
+        // times forward by its start, 0.983 ticks, rounded to 1, even
+        // without a seek. The part's edges are 22.99 and 46.97 ticks in.
+        assert_eq!(
+            edges(0, part(1000, 2000, (1001, 24000), -41_000)),
+            (23 + 1, 47 + 1)
+        );
+        assert_eq!(
+            (div_ceil(-7, 2), div_ceil(7, 2), div_ceil(6, 2)),
+            (-3, 4, 3)
+        );
+        assert_eq!(
+            (
+                round_half_away(5, 2),
+                round_half_away(-5, 2),
+                round_half_away(-4, 3)
+            ),
+            (3, -3, -1)
+        );
     }
 
     #[test]

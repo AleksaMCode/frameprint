@@ -18,8 +18,8 @@ mod probe;
 
 pub use chunks::{ChunkPlan, Progress};
 pub use crop::{content_box, detect_crop, sample_times_ms, sanitise};
-pub use frames::{Crop, FfmpegFrames, Frame, FrameReader, FrameRequest, read_frames};
-pub use probe::{Rational, VideoInfo, parse_probe_output, probe};
+pub use frames::{Crop, FfmpegFrames, Frame, FrameReader, FrameRequest, Part, read_frames};
+pub use probe::{Clock, Rational, VideoInfo, parse_probe_output, probe};
 
 use std::ffi::OsString;
 use std::io;

@@ -20,8 +20,8 @@ use std::process::Command;
 use frameprint_core::colour::{LinearMean, Srgb8};
 use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
 use frameprint_core::video::{
-    ChunkPlan, Crop, Error, Frame, FrameRequest, Rational, VideoInfo, detect_crop, probe,
-    read_frames,
+    ChunkPlan, Clock, Crop, Error, Frame, FrameRequest, Part, Rational, VideoInfo, detect_crop,
+    probe, read_frames,
 };
 use tempfile::TempDir;
 
@@ -121,7 +121,7 @@ fn request(input: &Path, info: &VideoInfo, width: u32, height: u32) -> FrameRequ
         start_ms: None,
         frame_limit: None,
         keyframes_only: None,
-        within_ms: None,
+        within: None,
     }
 }
 
@@ -377,7 +377,7 @@ fn a_file_that_is_not_a_video_is_reported() {
         start_ms: None,
         frame_limit: None,
         keyframes_only: None,
-        within_ms: None,
+        within: None,
     };
     let results: Vec<_> = read_frames(&tools.ffmpeg, &request).unwrap().collect();
     assert_eq!(results.len(), 1);
@@ -713,6 +713,85 @@ fn a_trimmed_part_shows_every_frame_on_screen_during_it() {
         assert_eq!((done, expected), (frames, frames), "from {start} ms");
         assert_eq!(barcode.colours, colours, "from {start} ms");
     }
+}
+
+#[test]
+fn a_part_keeps_exactly_its_own_frames_on_a_fine_clock() {
+    let Some(tools) = tools() else { return };
+    // Keyframes on a microsecond clock: red at 0, blue at 999.75 ms, just
+    // before the part from 1 s to 2 s, lime at 1.2 s, white at 1999.75 ms,
+    // just before its end, and black at 2.5 s, after it.
+    let clip = tools.make_clip(
+        "microseconds.mov",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x9:r=1:d=5,format=gbrp,geq=             r='255*(eq(N,0)+eq(N,3))':             g='255*(eq(N,2)+eq(N,3))':             b='255*(eq(N,1)+eq(N,3))',             settb=1/1000000,             setpts='(eq(N,1)*0.99975+eq(N,2)*1.2+eq(N,3)*1.99975+eq(N,4)*2.5)/TB'",
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base",
+            "1/1000000",
+            "-video_track_timescale",
+            "1000000",
+            "-c:v",
+            "ffv1",
+            "-g",
+            "1",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let clock = info.clock.unwrap();
+    assert_eq!(
+        clock.time_base,
+        Rational {
+            num: 1,
+            den: 1_000_000
+        }
+    );
+    assert_eq!(
+        clock,
+        Clock {
+            start_us: 0,
+            ..clock
+        }
+    );
+    let (lime, white) = (Srgb8::new(0, 255, 0), Srgb8::new(255, 255, 255));
+    // At 10 frames a second, from the part's start: lime from 0 (the first
+    // frame in the part, repeated back to its start), white from 1 s, the
+    // nearest frame time to 999.75 ms.
+    let mut expected = vec![lime; 10];
+    expected.push(white);
+    let colours = |start_ms: Option<u64>, keyframes_only: Option<u64>, frame_limit| {
+        let request = FrameRequest {
+            frame_rate: Rational { num: 10, den: 1 },
+            start_ms,
+            frame_limit,
+            keyframes_only,
+            within: Some(Part {
+                start_ms: 1000,
+                end_ms: 2000,
+                clock: Some(clock),
+            }),
+            ..request(&clip, &info, 2, 2)
+        };
+        tools
+            .frames(&request)
+            .iter()
+            .map(|frame| frame.pixels().next().unwrap())
+            .collect::<Vec<Srgb8>>()
+    };
+    // As crop detection samples the part: keyframes, from its start.
+    assert_eq!(
+        colours(Some(1000), Some(info.duration_ms()), Some(11)),
+        expected
+    );
+    // Every frame, from the start or from the video's beginning (where the
+    // part's frames come at 1 s on).
+    assert_eq!(colours(Some(1000), None, Some(11)), expected);
+    let from_beginning = colours(None, None, None);
+    assert!(!from_beginning.contains(&BLUE), "{from_beginning:?}");
+    assert!(from_beginning.contains(&white), "{from_beginning:?}");
 }
 
 fn reddish(colour: Srgb8) -> bool {
