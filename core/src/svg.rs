@@ -67,12 +67,24 @@ pub fn describe(svg: &str, metadata: &Metadata) -> String {
     format!(
         "<!-- Made with {} -->\n{open}\n<title>{}</title>\n<desc>{}</desc>\n\
          <metadata>\n{}\n</metadata>\n{rest}",
-        // A comment may not contain "--".
-        metadata.software.replace("--", "- -"),
+        comment_text(&metadata.software),
         escape(&metadata.title),
         escape(&metadata.description),
         metadata.xmp_meta()
     )
+}
+
+/// `text` made fit for a comment, which may not hold `--`: a space between
+/// every two hyphens in a row, so `---` becomes `- - -`.
+fn comment_text(text: &str) -> String {
+    let mut kept = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character == '-' && kept.ends_with('-') {
+            kept.push(' ');
+        }
+        kept.push(character);
+    }
+    kept
 }
 
 /// Runs of equal neighbouring colours: (first stripe, stripe count, colour).
@@ -1326,6 +1338,33 @@ mod tests {
         };
         let svg = draw(&[RED], 0, Layout::Strip, one).unwrap();
         assert!(svg.contains("width=\"25.4mm\" height=\"25.4mm\""), "{svg}");
+    }
+
+    #[test]
+    fn the_program_s_comment_never_holds_two_hyphens_in_a_row() {
+        let commented = |software: &str| {
+            let metadata = Metadata {
+                title: "film".to_owned(),
+                software: software.to_owned(),
+                description: "a barcode".to_owned(),
+            };
+            let svg = describe(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\">\n</svg>\n",
+                &metadata,
+            );
+            assert!(roxmltree::Document::parse(&svg).is_ok(), "{svg}");
+            svg.strip_prefix("<!-- Made with ")
+                .and_then(|rest| rest.split_once(" -->\n"))
+                .map(|(comment, _)| comment.to_owned())
+                .unwrap()
+        };
+        assert_eq!(commented("tool --- build"), "tool - - - build");
+        assert_eq!(commented("a--b"), "a- -b");
+        assert_eq!(commented("----"), "- - - -");
+        assert_eq!(commented("-x-"), "-x-");
+        // Ordinary names are kept as they are.
+        assert_eq!(commented("frameprint 1.0.0"), "frameprint 1.0.0");
+        assert_eq!(commented("frameprint 1.0.0-rc.1"), "frameprint 1.0.0-rc.1");
     }
 
     #[test]
