@@ -1,14 +1,18 @@
 //! Development tasks for frameprint, run with `cargo xtask <task>`.
 
 mod ffmpeg;
+mod package;
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Task {
     FetchFfmpeg,
+    Package,
+    FfmpegSources,
+    Checksums(PathBuf),
     Help,
 }
 
@@ -32,13 +36,24 @@ fn execute(task: &Task, root: &Path) -> ExitCode {
             println!("{}", usage());
             ExitCode::SUCCESS
         }
-        Task::FetchFfmpeg => match ffmpeg::run(root) {
-            Ok(_) => ExitCode::SUCCESS,
-            Err(err) => {
-                eprintln!("error: {err:#}");
-                ExitCode::FAILURE
-            }
-        },
+        Task::FetchFfmpeg => report(ffmpeg::run(root)),
+        Task::Package => report(package::run(root)),
+        Task::FfmpegSources => report(package::sources::run_with(root, &mut ffmpeg::download)),
+        Task::Checksums(dir) => report(
+            package::archive::write_checksums(&root.join(dir))
+                .map(|file| println!("Wrote {}", file.display())),
+        ),
+    }
+}
+
+/// Success, or the error and its causes on stderr.
+fn report<T>(result: anyhow::Result<T>) -> ExitCode {
+    match result {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err:#}");
+            ExitCode::FAILURE
+        }
     }
 }
 
@@ -60,12 +75,19 @@ fn to_strings(args: impl IntoIterator<Item = OsString>) -> Result<Vec<String>, S
 }
 
 fn parse(args: &[String]) -> Result<Task, String> {
+    let mut rest = args.iter().skip(1);
     let task = match args.first().map(String::as_str) {
         None | Some("help" | "-h" | "--help") => Task::Help,
         Some("fetch-ffmpeg") => Task::FetchFfmpeg,
+        Some("package") => Task::Package,
+        Some("ffmpeg-sources") => Task::FfmpegSources,
+        Some("checksums") => Task::Checksums(PathBuf::from(
+            rest.next()
+                .ok_or("checksums needs a folder, e.g. release/1.0.0")?,
+        )),
         Some(other) => return Err(format!("unknown task {other:?}")),
     };
-    match args.get(1) {
+    match rest.next() {
         Some(extra) => Err(format!("unexpected argument {extra:?}")),
         None => Ok(task),
     }
@@ -75,8 +97,11 @@ fn usage() -> String {
     "Usage: cargo xtask <task>\n\
      \n\
      Tasks:\n  \
-       fetch-ffmpeg   Download the pinned LGPL FFmpeg build into app/src-tauri/binaries/\n  \
-       help           Show this message"
+       fetch-ffmpeg      Download the pinned LGPL FFmpeg build into app/src-tauri/binaries/\n  \
+       package           Build this system's release files into release/<version>/\n  \
+       ffmpeg-sources    Download the FFmpeg source mirror's files into release/ffmpeg-<version>/\n  \
+       checksums <dir>   Write SHA256SUMS for the files in <dir>\n  \
+       help              Show this message"
         .to_owned()
 }
 
@@ -102,6 +127,34 @@ mod tests {
     }
 
     #[test]
+    fn packaging_tasks_are_recognised() {
+        assert_eq!(parse(&args(&["package"])), Ok(Task::Package));
+        assert_eq!(parse(&args(&["ffmpeg-sources"])), Ok(Task::FfmpegSources));
+        assert_eq!(
+            parse(&args(&["checksums", "release/1.0.0"])),
+            Ok(Task::Checksums(PathBuf::from("release/1.0.0")))
+        );
+        assert_eq!(
+            parse(&args(&["checksums"])),
+            Err("checksums needs a folder, e.g. release/1.0.0".to_owned())
+        );
+        assert!(parse(&args(&["checksums", "a", "b"])).is_err());
+        assert!(parse(&args(&["package", "--fast"])).is_err());
+    }
+
+    #[test]
+    fn execute_checksums_writes_the_list_or_fails_cleanly() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("out")).unwrap();
+        std::fs::write(dir.path().join("out").join("a.zip"), b"").unwrap();
+        let task = Task::Checksums(PathBuf::from("out"));
+        assert_eq!(execute(&task, dir.path()), ExitCode::SUCCESS);
+        assert!(dir.path().join("out").join("SHA256SUMS").is_file());
+        let missing = Task::Checksums(PathBuf::from("missing"));
+        assert_eq!(execute(&missing, dir.path()), ExitCode::FAILURE);
+    }
+
+    #[test]
     fn unknown_task_is_an_error() {
         assert_eq!(
             parse(&args(&["deploy"])),
@@ -121,7 +174,9 @@ mod tests {
     #[test]
     fn usage_lists_every_task() {
         let text = usage();
-        assert!(text.contains("fetch-ffmpeg"));
+        for task in ["fetch-ffmpeg", "package", "ffmpeg-sources", "checksums"] {
+            assert!(text.contains(task), "{task}");
+        }
         assert!(text.contains("help"));
     }
 

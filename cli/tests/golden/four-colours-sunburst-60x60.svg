@@ -1,0 +1,29 @@
+<!-- Made with frameprint 1.0.0 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60">
+<title>four</title>
+<desc>A movie barcode of four.mkv (0:04): 4 stripes in a sunburst with a 20% hole, heights scaled to the film's lightness (0.45 to 1.00), each the average colour of its frames, from every frame, not cropped.</desc>
+<metadata>
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:exif="http://ns.adobe.com/exif/1.0/"
+    xmlns:xmp="http://ns.adobe.com/xap/1.0/">
+   <dc:title><rdf:Alt><rdf:li xml:lang="x-default">four</rdf:li></rdf:Alt></dc:title>
+   <dc:description><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of four.mkv (0:04): 4 stripes in a sunburst with a 20% hole, heights scaled to the film's lightness (0.45 to 1.00), each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></dc:description>
+   <exif:UserComment><rdf:Alt><rdf:li xml:lang="x-default">A movie barcode of four.mkv (0:04): 4 stripes in a sunburst with a 20% hole, heights scaled to the film's lightness (0.45 to 1.00), each the average colour of its frames, from every frame, not cropped.</rdf:li></rdf:Alt></exif:UserComment>
+   <xmp:CreatorTool>frameprint 1.0.0</xmp:CreatorTool>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+</metadata>
+<path d="M30 15.806 A14.194 14.194 0 0 1 44.194 30 L36 30 A6 6 0 0 0 30 24Z" fill="#ff0000"/>
+<path d="M44.194 30 A14.194 14.194 0 0 1 40.037 40.037 L34.243 34.243 A6 6 0 0 0 36 30Z" fill="#ff0000"/>
+<path d="M54.326 30 A24.326 24.326 0 0 1 30 54.326 L30 36 A6 6 0 0 0 36 30Z" fill="#00ff00"/>
+<path d="M30 36.72 A6.72 6.72 0 0 1 25.248 34.752 L25.757 34.243 A6 6 0 0 0 30 36Z" fill="#00ff00"/>
+<path d="M30 36.72 A6.72 6.72 0 0 1 23.28 30 L24 30 A6 6 0 0 0 30 36Z" fill="#0000ff"/>
+<path d="M23.28 30 A6.72 6.72 0 0 1 25.248 25.248 L25.757 25.757 A6 6 0 0 0 24 30Z" fill="#0000ff"/>
+<path d="M0 30 A30 30 0 0 1 30 0 L30 24 A6 6 0 0 0 24 30Z" fill="#ffffff"/>
+<path d="M30 15.806 A14.194 14.194 0 0 1 40.037 19.963 L34.243 25.757 A6 6 0 0 0 30 24Z" fill="#ffffff"/>
+<path d="M30 15.806 A14.194 14.194 0 0 1 44.194 30 L36 30 A6 6 0 0 0 30 24Z" fill="#ff0000"/>
+</svg>

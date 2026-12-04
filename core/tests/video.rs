@@ -20,8 +20,8 @@ use std::process::Command;
 use frameprint_core::colour::{LinearMean, Srgb8};
 use frameprint_core::ffmpeg::{TARGET_TRIPLE, Tool};
 use frameprint_core::video::{
-    ChunkPlan, Crop, Error, Frame, FrameRequest, Rational, VideoInfo, detect_crop, probe,
-    read_frames,
+    ChunkPlan, Clock, Crop, Error, Frame, FrameRequest, Part, Rational, VideoInfo, detect_crop,
+    probe, read_frames,
 };
 use tempfile::TempDir;
 
@@ -121,6 +121,7 @@ fn request(input: &Path, info: &VideoInfo, width: u32, height: u32) -> FrameRequ
         start_ms: None,
         frame_limit: None,
         keyframes_only: None,
+        within: None,
     }
 }
 
@@ -376,6 +377,7 @@ fn a_file_that_is_not_a_video_is_reported() {
         start_ms: None,
         frame_limit: None,
         keyframes_only: None,
+        within: None,
     };
     let results: Vec<_> = read_frames(&tools.ffmpeg, &request).unwrap().collect();
     assert_eq!(results.len(), 1);
@@ -451,7 +453,7 @@ fn detect(tools: &Tools, name: &str, filter: &str) -> Option<Crop> {
         ],
     );
     let info = probe(&tools.ffprobe, &clip).unwrap();
-    detect_crop(&tools.ffmpeg, &clip, &info).unwrap()
+    detect_crop(&tools.ffmpeg, &clip, &info, None).unwrap()
 }
 
 #[test]
@@ -538,7 +540,7 @@ fn dark_scenes_do_not_shrink_the_crop() {
     );
     let info = probe(&tools.ffprobe, &clip).unwrap();
     assert_eq!(
-        detect_crop(&tools.ffmpeg, &clip, &info).unwrap(),
+        detect_crop(&tools.ffmpeg, &clip, &info, None).unwrap(),
         Some(Crop {
             width: 320,
             height: 136,
@@ -651,6 +653,199 @@ fn barcode_in(
     (result.colours, frames)
 }
 
+#[test]
+fn a_trimmed_part_shows_every_frame_on_screen_during_it() {
+    use frameprint_core::barcode::{self, CropMode, Options};
+    use frameprint_core::trim::{TimePoint, Trim};
+    let Some(tools) = tools() else { return };
+    // One frame a second, ending at 4 s: red at 0 s, blue at 1 s, lime at
+    // 2 s, white at 3 s.
+    let clip = tools.make_clip(
+        "four-seconds.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x9:r=1:d=4,format=gbrp,geq=\
+             r='255*(lt(T,1)+gte(T,3))':\
+             g='255*gte(T,2)':\
+             b='255*(gte(T,1)*lt(T,2)+gte(T,3))'",
+            "-c:v",
+            "ffv1",
+        ],
+    );
+    assert_eq!(probe(&tools.ffprobe, &clip).unwrap().expected_frames(), 4);
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    let lime = Srgb8::new(0, 255, 0);
+    let white = Srgb8::new(255, 255, 255);
+    // Each part runs to the end of the file, and its frame n shows what is
+    // on screen n seconds after its start, to the nearest frame.
+    for (start, colours) in [
+        // 3.25 s left: frames at 0, 1, 2 and 3 s of the part. The file ends
+        // a quarter of a frame after the last one starts; the fps filter
+        // would round that down and drop it.
+        (750, vec![BLUE, lime, white, white]),
+        // Red is still on screen at the start; an exact seek would drop it.
+        (250, vec![RED, BLUE, lime, white]),
+        (1000, vec![BLUE, lime, white]),
+        // Starting inside the last frame: it is all there is, and an exact
+        // seek would drop it, leaving no frames at all.
+        (3250, vec![white]),
+        (3500, vec![white]),
+    ] {
+        let frames = u64::try_from(colours.len()).unwrap();
+        let options = Options {
+            crop: CropMode::Off,
+            trim: Trim {
+                start: Some(TimePoint::FromStart(start)),
+                end: None,
+            },
+            ..Options::new(u32::try_from(colours.len()).unwrap())
+        };
+        let (mut done, mut expected) = (0, 0);
+        let barcode = barcode::compute(&barcode_tools, &clip, &options, &mut |progress| {
+            (done, expected) = (progress.frames_done, progress.frames_expected);
+        })
+        .unwrap_or_else(|err| panic!("from {start} ms: {err}"));
+        assert_eq!((done, expected), (frames, frames), "from {start} ms");
+        assert_eq!(barcode.colours, colours, "from {start} ms");
+    }
+}
+
+#[test]
+fn no_frame_from_after_a_trimmed_part_s_end_is_shown() {
+    use frameprint_core::barcode::{self, CropMode, Mode, Options};
+    use frameprint_core::trim::{TimePoint, Trim};
+    let Some(tools) = tools() else { return };
+    // One frame a second: red at 0 s, blue at 1 s, lime at 2 s, white at
+    // 3 s, each a keyframe.
+    let clip = tools.make_clip(
+        "four-seconds-to-trim.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x9:r=1:d=4,format=gbrp,geq=\
+             r='255*(lt(T,1)+gte(T,3))':\
+             g='255*gte(T,2)':\
+             b='255*(gte(T,1)*lt(T,2)+gte(T,3))'",
+            "-c:v",
+            "ffv1",
+        ],
+    );
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    for (mode, start, end, colours) in [
+        // 750 to 1800 ms: two frames. Shifted by the start, lime at 2 s is
+        // at 1.25 s, which the fps filter rounds to the second frame, but
+        // it only starts after the part's end. Blue is on screen until
+        // then.
+        (Mode::Full, 750, 1800, vec![BLUE, BLUE]),
+        // Red is still on screen at the start, so it is kept.
+        (Mode::Full, 250, 1500, vec![RED, BLUE]),
+        // Keyframes only: lime is a keyframe after the end, and never
+        // shown either.
+        (Mode::Quick, 750, 1800, vec![RED, BLUE]),
+    ] {
+        let options = Options {
+            crop: CropMode::Off,
+            mode,
+            trim: Trim {
+                start: Some(TimePoint::FromStart(start)),
+                end: Some(TimePoint::FromStart(end)),
+            },
+            ..Options::new(u32::try_from(colours.len()).unwrap())
+        };
+        let barcode = barcode::compute(&barcode_tools, &clip, &options, &mut |_| {})
+            .unwrap_or_else(|err| panic!("{mode} from {start} to {end} ms: {err}"));
+        assert_eq!(barcode.colours, colours, "{mode} from {start} to {end} ms");
+    }
+}
+
+#[test]
+fn a_part_keeps_exactly_its_own_frames_on_a_fine_clock() {
+    let Some(tools) = tools() else { return };
+    // Keyframes on a microsecond clock: red at 0, blue at 999.75 ms, just
+    // before the part from 1 s to 2 s, lime at 1.2 s, white at 1999.75 ms,
+    // just before its end, and black at 2.5 s, after it.
+    let clip = tools.make_clip(
+        "microseconds.mov",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x9:r=1:d=5,format=gbrp,geq=             r='255*(eq(N,0)+eq(N,3))':             g='255*(eq(N,2)+eq(N,3))':             b='255*(eq(N,1)+eq(N,3))',             settb=1/1000000,             setpts='(eq(N,1)*0.99975+eq(N,2)*1.2+eq(N,3)*1.99975+eq(N,4)*2.5)/TB'",
+            "-fps_mode",
+            "passthrough",
+            "-enc_time_base",
+            "1/1000000",
+            "-video_track_timescale",
+            "1000000",
+            "-c:v",
+            "ffv1",
+            "-g",
+            "1",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    let clock = info.clock.unwrap();
+    assert_eq!(
+        clock.time_base,
+        Rational {
+            num: 1,
+            den: 1_000_000
+        }
+    );
+    assert_eq!(
+        clock,
+        Clock {
+            start_us: 0,
+            ..clock
+        }
+    );
+    let (lime, white) = (Srgb8::new(0, 255, 0), Srgb8::new(255, 255, 255));
+    // At 10 frames a second, from the part's start: lime from 0 (the first
+    // frame in the part, repeated back to its start), white from 1 s, the
+    // nearest frame time to 999.75 ms.
+    let mut expected = vec![lime; 10];
+    expected.push(white);
+    let colours = |start_ms: Option<u64>, keyframes_only: Option<u64>, frame_limit| {
+        let request = FrameRequest {
+            frame_rate: Rational { num: 10, den: 1 },
+            start_ms,
+            frame_limit,
+            keyframes_only,
+            within: Some(Part {
+                start_ms: 1000,
+                end_ms: 2000,
+                clock: Some(clock),
+            }),
+            ..request(&clip, &info, 2, 2)
+        };
+        tools
+            .frames(&request)
+            .iter()
+            .map(|frame| frame.pixels().next().unwrap())
+            .collect::<Vec<Srgb8>>()
+    };
+    // As crop detection samples the part: keyframes, from its start.
+    assert_eq!(
+        colours(Some(1000), Some(info.duration_ms()), Some(11)),
+        expected
+    );
+    // Every frame, from the start or from the video's beginning (where the
+    // part's frames come at 1 s on).
+    assert_eq!(colours(Some(1000), None, Some(11)), expected);
+    let from_beginning = colours(None, None, None);
+    assert!(!from_beginning.contains(&BLUE), "{from_beginning:?}");
+    assert!(from_beginning.contains(&white), "{from_beginning:?}");
+}
+
 fn reddish(colour: Srgb8) -> bool {
     colour.r > 200 && colour.b < 60
 }
@@ -713,10 +908,61 @@ fn crop_is_found_when_samples_fall_after_the_last_keyframe() {
         ],
     );
     let info = probe(&tools.ffprobe, &clip).unwrap();
-    let found = detect_crop(&tools.ffmpeg, &clip, &info)
+    let found = detect_crop(&tools.ffmpeg, &clip, &info, None)
         .unwrap()
         .expect("the bars must be found");
     // Lossy coding can blur the picture edge by a row.
+    assert_eq!((found.x, found.width), (0, 320));
+    assert!((21..=22).contains(&found.y), "{found}");
+    assert!((136..=138).contains(&found.height), "{found}");
+}
+
+#[test]
+fn a_later_keyframe_never_stands_for_an_earlier_crop_sample() {
+    let Some(tools) = tools() else { return };
+    // 25 fps: the whole frame is picture until 1.4 s, letterboxed from
+    // then on, with keyframes only at 0 and 1.4 s. Trimmed to 0.5–1.5 s,
+    // the samples at 0.55 and 1 s see no keyframe of the part on screen:
+    // the one at 0 is outside it, and the one at 1.4 s comes later and is
+    // letterboxed. They must look at ordinary frames, which fill the frame,
+    // so nothing may be cropped.
+    let clip = tools.make_clip(
+        "letterboxed-from-the-second-keyframe.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=320x180:r=25:d=1.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=320x136:r=25:d=0.6,pad=320:180:0:22",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "2",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,35)",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert_eq!(
+        detect_crop(&tools.ffmpeg, &clip, &info, Some((500, 1500))).unwrap(),
+        None
+    );
+    // From 1.4 s on, the keyframe there is on screen for every sample, and
+    // the letterbox is found.
+    let found = detect_crop(&tools.ffmpeg, &clip, &info, Some((1400, 2000)))
+        .unwrap()
+        .expect("the bars must be found");
     assert_eq!((found.x, found.width), (0, 320));
     assert!((21..=22).contains(&found.y), "{found}");
     assert!((136..=138).contains(&found.height), "{found}");
@@ -920,4 +1166,62 @@ fn a_video_only_mp4_with_an_edit_list_delay_is_not_padded() {
             "{mode:?} {colours:?}"
         );
     }
+}
+
+#[test]
+fn a_render_can_be_cancelled_before_and_during_decoding() {
+    use frameprint_core::barcode::{self, Error, Options};
+    use std::ops::ControlFlow;
+    use std::time::{Duration, Instant};
+    let Some(tools) = tools() else { return };
+    // Five minutes of video: decoding it all would take far longer than the
+    // time allowed below.
+    let clip = tools.make_clip(
+        "long.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc2=s=320x180:r=25:d=300",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "5",
+        ],
+    );
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    let options = Options {
+        crop: barcode::CropMode::Off,
+        ..Options::new(100)
+    };
+
+    let mut calls = Vec::new();
+    let before = barcode::compute_cancellable(&barcode_tools, &clip, &options, &mut |progress| {
+        calls.push(progress.frames_done);
+        ControlFlow::Break(())
+    });
+    assert!(matches!(before, Err(Error::Cancelled)), "{before:?}");
+    assert_eq!(calls, [0], "nothing may be decoded");
+
+    let started = Instant::now();
+    let mut seen = 0;
+    let during = barcode::compute_cancellable(&barcode_tools, &clip, &options, &mut |progress| {
+        seen = progress.frames_done;
+        assert_eq!(progress.frames_expected, 7500);
+        if progress.frames_done >= 50 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    assert!(matches!(during, Err(Error::Cancelled)), "{during:?}");
+    assert_eq!(seen, 50);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "took {:?}",
+        started.elapsed()
+    );
 }

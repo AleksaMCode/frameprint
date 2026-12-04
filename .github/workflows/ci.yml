@@ -21,8 +21,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Pinned runner images (not *-latest) so the OS only changes when we bump it.
-        os: [windows-2025, ubuntu-26.04]
+        # Every system frameprint supports. Pinned runner images (not
+        # *-latest) so the OS only changes when we bump it. GitHub has no
+        # Windows 10 or 11 runners: Server 2022 shares Windows 10's base and
+        # Server 2025 Windows 11's. Ubuntu 22.04 is also where the Linux
+        # release files are built.
+        os: [windows-2022, windows-2025, ubuntu-22.04, ubuntu-26.04]
+    # Bash on both systems (Git Bash on Windows). Windows otherwise runs steps
+    # in PowerShell, which keeps going after a failing command and reports
+    # only the last one's exit code, so a step like the frontend checks could
+    # pass with failing tests. GitHub runs bash with -e and -o pipefail.
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,6 +55,58 @@ jobs:
 
       - name: Fetch FFmpeg
         run: cargo xtask fetch-ffmpeg
+
+      # The desktop app (Tauri) needs WebKitGTK to compile on Linux.
+      - name: Install Linux libraries for the app
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: |
+          # A stalled mirror is dropped after 30 s and the download tried
+          # again, for every apt call in this job; the step's timeout stops
+          # a mirror that stays broken.
+          echo 'Acquire::Retries "3"; Acquire::http::Timeout "30"; Acquire::https::Timeout "30";' |
+            sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev librsvg2-dev
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: app/.node-version
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+
+      - name: Install frontend packages
+        run: npm --prefix app ci
+
+      # The frontend's component tests run in Playwright's headless Chromium.
+      # The browser is kept until Playwright's version (in the lock file)
+      # changes; the system libraries it needs on Linux are installed each
+      # time, with the same make target as on a developer's machine.
+      - name: Cache Playwright's Chromium
+        uses: actions/cache@v6
+        with:
+          path: ${{ runner.os == 'Windows' && '~/AppData/Local/ms-playwright' || '~/.cache/ms-playwright' }}
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('app/package-lock.json') }}
+
+      - name: Install Playwright's Chromium
+        run: npm --prefix app run browsers
+
+      # Playwright installs them with apt, so the retries set up with the
+      # app's libraries apply here too.
+      - name: Install Chromium's Linux libraries
+        if: runner.os == 'Linux'
+        timeout-minutes: 10
+        run: make app-browser-deps
+
+      # The app embeds the built frontend, so it is built before any cargo
+      # command compiles the workspace.
+      - name: Check, test and build the frontend
+        run: |
+          npm --prefix app run format:check
+          npm --prefix app run lint
+          npm --prefix app run check
+          npm --prefix app test
+          npm --prefix app run build
 
       - name: Format
         run: cargo fmt --all --check

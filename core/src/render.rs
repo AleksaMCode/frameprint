@@ -1,5 +1,11 @@
 //! Drawing barcodes as images and writing files.
 
+mod grid;
+mod rings;
+mod skyline;
+mod spiral;
+mod squares;
+mod sunburst;
 mod wheel;
 
 use std::fmt;
@@ -8,7 +14,16 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use crate::colour::Srgb8;
+use crate::metadata::{Metadata, XMP_KEYWORD};
 
+pub use grid::{
+    DEFAULT_ROW_SECONDS, Grid, MAX_ROW_SECONDS, describe_row_length, grid, parse_row_length,
+};
+pub use rings::{ring_order, ring_reach, rings};
+pub use skyline::{FLOOR, Heights, skyline};
+pub use spiral::{DEFAULT_TURNS, MAX_TURNS, Spiral, spiral};
+pub use squares::squares;
+pub use sunburst::{DEFAULT_SUNBURST_HOLE, sunburst};
 pub use wheel::{Geometry, MAX_HOLE, wheel};
 
 /// Largest accepted image side, in pixels (A2 at 300 DPI is 7016).
@@ -55,29 +70,171 @@ pub enum Error {
     },
 }
 
+/// How wide each of the rings is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RingWidths {
+    /// All as wide, like a tree's: the outer rings cover more of the image.
+    #[default]
+    Equal,
+    /// Each covering the same area, so every moment of the film weighs the
+    /// same: thick in the middle, thin at the rim.
+    EqualArea,
+}
+
+impl FromStr for RingWidths {
+    type Err = String;
+
+    /// `equal` or `area`, in any case.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "equal" => Ok(Self::Equal),
+            "area" => Ok(Self::EqualArea),
+            _ => Err(format!("expected equal or area, not {text:?}")),
+        }
+    }
+}
+
+impl fmt::Display for RingWidths {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Equal => "equal",
+            Self::EqualArea => "area",
+        })
+    }
+}
+
 /// How the stripes are arranged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
     /// Side by side, left to right: the classic barcode.
     #[default]
     Strip,
+    /// The strip turned on its side: one above the other, top to bottom, on
+    /// an upright image (see [`Layout::upright`]).
+    VerticalStrip,
     /// Slices of a circle, clockwise from 12 o'clock.
     Wheel {
         /// Size of the hole in the middle, as a percentage of the diameter
         /// (0 to [`MAX_HOLE`]).
         hole: u8,
     },
+    /// Rings like a tree's: the first stripe in the middle and the last at
+    /// the rim, or the other way round when `inward`. Of equal width, or of
+    /// equal area so every stripe covers as much of the image.
+    Rings {
+        /// Time runs from the rim in to the centre.
+        inward: bool,
+        /// How wide each ring is.
+        widths: RingWidths,
+    },
+    /// Nested frames of equal width, like the rings but square and
+    /// following the canvas's shape: the first stripe in the middle and the
+    /// last at the edge, or the other way round when `inward`.
+    Squares {
+        /// Time runs from the edge in to the centre.
+        inward: bool,
+    },
+    /// The strip coiled into a spiral, from the middle at 12 o'clock
+    /// clockwise outward.
+    Spiral {
+        /// How many times the band goes round (1 to [`MAX_TURNS`]).
+        turns: u8,
+    },
+    /// Rows of a fixed length of time, read like text, so the number of
+    /// rows shows how long the film is.
+    Grid {
+        /// How long a row is, in seconds (1 to [`MAX_ROW_SECONDS`]).
+        row_seconds: u32,
+    },
+    /// The strip with each stripe a bar whose height follows its lightness,
+    /// scaled to the film (see [`Heights`]): standing on the bottom edge
+    /// like a city skyline, or `mirrored` about the middle like an audio
+    /// waveform.
+    Skyline {
+        /// Bars are centred on the middle line (a waveform).
+        mirrored: bool,
+    },
+    /// The skyline bent around a circle: a ray per stripe, clockwise from 12
+    /// o'clock, reaching from the hole as far as the stripe is light.
+    Sunburst {
+        /// Size of the hole in the middle, as a percentage of the diameter
+        /// (0 to [`MAX_HOLE`]).
+        hole: u8,
+    },
+}
+
+impl Layout {
+    /// True for the layouts drawn in a circle (a wheel, rings, a spiral or a
+    /// sunburst),
+    /// which default to a square image.
+    pub const fn is_round(self) -> bool {
+        !matches!(
+            self,
+            Self::Strip
+                | Self::VerticalStrip
+                | Self::Squares { .. }
+                | Self::Grid { .. }
+                | Self::Skyline { .. }
+        )
+    }
+
+    /// `size` turned upright for this layout: a vertical strip turns a
+    /// landscape size upright (1920 × 1080 becomes 1080 × 1920, keeping its
+    /// print resolution); other layouts and sizes are unchanged. Only for
+    /// presets: a size typed as `WIDTHxHEIGHT` is used as given (see
+    /// [`SizeChoice::for_layout`]).
+    #[must_use]
+    pub const fn upright(self, size: Size) -> Size {
+        if matches!(self, Self::VerticalStrip) && size.width > size.height {
+            Size {
+                width: size.height,
+                height: size.width,
+                dpi: size.dpi,
+            }
+        } else {
+            size
+        }
+    }
 }
 
 impl FromStr for Layout {
     type Err = String;
 
-    /// Parses `strip` or `wheel` (without a hole), in any case.
+    /// Parses `strip`, `strip-vertical`, `wheel` (without a hole), `rings` (from the centre
+    /// outward), `rings-in` (from the rim inward), `squares` and
+    /// `squares-in` (the same, square), `spiral` (of
+    /// [`DEFAULT_TURNS`] turns), `grid` (in rows of
+    /// [`DEFAULT_ROW_SECONDS`]), `skyline`, `waveform` or `sunburst` (with a
+    /// hole of [`DEFAULT_SUNBURST_HOLE`]), in any case.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         match text.trim().to_ascii_lowercase().as_str() {
             "strip" => Ok(Self::Strip),
+            "strip-vertical" => Ok(Self::VerticalStrip),
             "wheel" => Ok(Self::Wheel { hole: 0 }),
-            _ => Err(format!("expected strip or wheel, got {text:?}")),
+            "rings" => Ok(Self::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            }),
+            "rings-in" => Ok(Self::Rings {
+                inward: true,
+                widths: RingWidths::Equal,
+            }),
+            "squares" => Ok(Self::Squares { inward: false }),
+            "squares-in" => Ok(Self::Squares { inward: true }),
+            "spiral" => Ok(Self::Spiral {
+                turns: DEFAULT_TURNS,
+            }),
+            "grid" => Ok(Self::Grid {
+                row_seconds: DEFAULT_ROW_SECONDS,
+            }),
+            "skyline" => Ok(Self::Skyline { mirrored: false }),
+            "waveform" => Ok(Self::Skyline { mirrored: true }),
+            "sunburst" => Ok(Self::Sunburst {
+                hole: DEFAULT_SUNBURST_HOLE,
+            }),
+            _ => Err(format!(
+                "expected strip, strip-vertical, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got {text:?}"
+            )),
         }
     }
 }
@@ -86,7 +243,17 @@ impl fmt::Display for Layout {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Strip => f.write_str("strip"),
+            Self::VerticalStrip => f.write_str("strip-vertical"),
             Self::Wheel { .. } => f.write_str("wheel"),
+            Self::Rings { inward: false, .. } => f.write_str("rings"),
+            Self::Rings { inward: true, .. } => f.write_str("rings-in"),
+            Self::Squares { inward: false } => f.write_str("squares"),
+            Self::Squares { inward: true } => f.write_str("squares-in"),
+            Self::Spiral { .. } => f.write_str("spiral"),
+            Self::Grid { .. } => f.write_str("grid"),
+            Self::Skyline { mirrored: false } => f.write_str("skyline"),
+            Self::Skyline { mirrored: true } => f.write_str("waveform"),
+            Self::Sunburst { .. } => f.write_str("sunburst"),
         }
     }
 }
@@ -127,6 +294,17 @@ impl Size {
             dpi: Some(300),
         }
     }
+
+    /// The preset named `name` (`hd`, `4k`, `a3`, `a2`, any case), if any.
+    pub fn preset(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "hd" => Some(Self::HD),
+            "4k" => Some(Self::UHD_4K),
+            "a3" => Some(Self::A3),
+            "a2" => Some(Self::A2),
+            _ => None,
+        }
+    }
 }
 
 impl Default for Size {
@@ -141,12 +319,8 @@ impl FromStr for Size {
     /// Parses a preset (`hd`, `4k`, `a3`, `a2`, any case) or `WIDTHxHEIGHT`.
     fn from_str(text: &str) -> Result<Self, Self::Err> {
         let text = text.trim();
-        match text.to_ascii_lowercase().as_str() {
-            "hd" => return Ok(Self::HD),
-            "4k" => return Ok(Self::UHD_4K),
-            "a3" => return Ok(Self::A3),
-            "a2" => return Ok(Self::A2),
-            _ => {}
+        if let Some(preset) = Self::preset(text) {
+            return Ok(preset);
         }
         let invalid = || format!("expected hd, 4k, a3, a2 or WIDTHxHEIGHT, got {text:?}");
         let (width, height) = text.split_once(['x', 'X', '×']).ok_or_else(invalid)?;
@@ -166,6 +340,42 @@ impl fmt::Display for Size {
     }
 }
 
+/// A size as it was asked for: a preset by name (`hd`, `4k`, `a3`, `a2`) or
+/// typed as `WIDTHxHEIGHT`. A typed size is used exactly; a preset may be
+/// turned upright for the layout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SizeChoice {
+    /// The size.
+    pub size: Size,
+    /// True when it was a preset's name.
+    pub preset: bool,
+}
+
+impl SizeChoice {
+    /// The size to draw `layout` at: a preset turned upright for a vertical
+    /// strip (see [`Layout::upright`]), a typed size exactly as given.
+    #[must_use]
+    pub const fn for_layout(self, layout: Layout) -> Size {
+        if self.preset {
+            layout.upright(self.size)
+        } else {
+            self.size
+        }
+    }
+}
+
+impl FromStr for SizeChoice {
+    type Err = String;
+
+    /// Parses as [`Size`] does, remembering whether it was a preset.
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        Ok(Self {
+            size: text.parse()?,
+            preset: Size::preset(text).is_some(),
+        })
+    }
+}
+
 /// Pixels per metre for `dpi` dots per inch, rounded (300 DPI is 11811).
 pub fn pixels_per_metre(dpi: u32) -> u32 {
     let ppm = (u64::from(dpi) * 10_000 + 127) / 254;
@@ -180,6 +390,7 @@ pub struct Image {
     data: Vec<u8>,
     dpi: Option<u32>,
     alpha: bool,
+    metadata: Option<Metadata>,
 }
 
 impl Image {
@@ -219,6 +430,15 @@ impl Image {
     #[must_use]
     pub fn with_dpi(self, dpi: Option<u32>) -> Self {
         Self { dpi, ..self }
+    }
+
+    /// The same image, with `metadata` stored in the PNG as text chunks.
+    #[must_use]
+    pub fn with_metadata(self, metadata: Metadata) -> Self {
+        Self {
+            metadata: Some(metadata),
+            ..self
+        }
     }
 
     /// The colour of the pixel at (`x`, `y`), or `None` outside the image.
@@ -285,6 +505,24 @@ impl Image {
                 unit: png::Unit::Meter,
             }));
         }
+        if let Some(metadata) = &self.metadata {
+            for (keyword, text) in metadata.keywords() {
+                // No text chunk may hold NUL.
+                let text = text.replace('\0', "\u{fffd}");
+                // tEXt, which every reader knows, holds only printable
+                // Latin-1 and line feeds; anything else (another script, a
+                // control character a file name may hold) goes in an iTXt
+                // chunk (UTF-8) instead.
+                if text.chars().all(fits_text_chunk) {
+                    encoder.add_text_chunk(keyword.to_owned(), text)?;
+                } else {
+                    encoder.add_itxt_chunk(keyword.to_owned(), text)?;
+                }
+            }
+            // The same again as XMP, the form Windows shows in a file's
+            // properties; stored uncompressed, as XMP requires.
+            encoder.add_itxt_chunk(XMP_KEYWORD.to_owned(), metadata.xmp())?;
+        }
         let mut png = encoder.write_header()?;
         png.write_image_data(&self.data)?;
         png.finish()?;
@@ -301,6 +539,12 @@ impl Image {
     pub fn save_png(&self, path: &Path) -> Result<(), Error> {
         save_with(path, |writer| self.encode_png(writer))
     }
+}
+
+/// True for a character a PNG `tEXt` chunk may hold: printable Latin-1
+/// (U+0020 to U+007E and U+00A1 to U+00FF) or a line feed.
+const fn fits_text_chunk(character: char) -> bool {
+    matches!(character, '\n' | ' '..='~' | '\u{a1}'..='\u{ff}')
 }
 
 /// Writes `text` to a file, safely (see [`save_with`]).
@@ -412,16 +656,37 @@ fn checked_bytes(width: u32, height: u32, channels: u64) -> Result<usize, Error>
     usize::try_from(pixels * channels).map_err(|_| refuse("too large for this machine".to_owned()))
 }
 
-/// Draws the stripes in `layout` on a `width` × `height` image.
+/// Draws the stripes of a film `duration_ms` long in `layout` on a `width`
+/// × `height` image. Only a grid uses the duration (0 if unknown), to know
+/// how many rows the film fills.
 ///
 /// # Errors
 ///
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
-pub fn draw(colours: &[Srgb8], layout: Layout, width: u32, height: u32) -> Result<Image, Error> {
+pub fn draw(
+    colours: &[Srgb8],
+    duration_ms: u64,
+    layout: Layout,
+    width: u32,
+    height: u32,
+) -> Result<Image, Error> {
     match layout {
         Layout::Strip => strip(colours, width, height),
+        Layout::VerticalStrip => vertical_strip(colours, width, height),
         Layout::Wheel { hole } => wheel(colours, width, height, hole),
+        Layout::Rings { inward, widths } => rings(
+            colours,
+            width,
+            height,
+            inward,
+            widths == RingWidths::EqualArea,
+        ),
+        Layout::Squares { inward } => squares(colours, width, height, inward),
+        Layout::Spiral { turns } => spiral(colours, width, height, turns),
+        Layout::Grid { row_seconds } => grid(colours, duration_ms, width, height, row_seconds),
+        Layout::Skyline { mirrored } => skyline(colours, width, height, mirrored),
+        Layout::Sunburst { hole } => sunburst(colours, width, height, hole),
     }
 }
 
@@ -456,6 +721,39 @@ pub fn strip(colours: &[Srgb8], width: u32, height: u32) -> Result<Image, Error>
         data,
         dpi: None,
         alpha: false,
+        metadata: None,
+    })
+}
+
+/// Draws a vertical barcode: the stripes one above the other, stretched to
+/// `height` (row `y` shows stripe `floor(y × stripes / height)`), each the
+/// full `width`.
+///
+/// # Errors
+///
+/// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
+/// outside the limits.
+pub fn vertical_strip(colours: &[Srgb8], width: u32, height: u32) -> Result<Image, Error> {
+    if colours.is_empty() {
+        return Err(Error::NoColours);
+    }
+    let bytes = checked_bytes(width, height, 3)?;
+    let stripes = u64::try_from(colours.len()).unwrap_or(u64::MAX);
+    let mut data = Vec::with_capacity(bytes);
+    for y in 0..u64::from(height) {
+        let stripe = usize::try_from(y * stripes / u64::from(height)).unwrap_or(usize::MAX);
+        let colour = colours.get(stripe).copied().unwrap_or_default();
+        for _ in 0..width {
+            data.extend_from_slice(&[colour.r, colour.g, colour.b]);
+        }
+    }
+    Ok(Image {
+        width,
+        height,
+        data,
+        dpi: None,
+        alpha: false,
+        metadata: None,
     })
 }
 
@@ -496,6 +794,65 @@ mod tests {
     }
 
     #[test]
+    fn a_vertical_strip_runs_top_to_bottom_stretched_to_the_height() {
+        let image = vertical_strip(&[RED, GREEN, BLUE], 2, 7).unwrap();
+        assert!(!image.has_alpha());
+        // Rows y pick stripe floor(y × 3 / 7): 0 0 0 1 1 2 2.
+        let rows: Vec<Srgb8> = (0..7).map(|y| image.pixel(0, y).unwrap()).collect();
+        assert_eq!(rows, [RED, RED, RED, GREEN, GREEN, BLUE, BLUE]);
+        assert_eq!(columns(&image, 4), [GREEN, GREEN]);
+        // The strip turned on its side.
+        let strip_image = strip(&[RED, GREEN, BLUE], 7, 2).unwrap();
+        for (x, y) in [(0, 0), (3, 1), (6, 0)] {
+            assert_eq!(strip_image.pixel(x, y), image.pixel(y, x));
+        }
+        assert!(matches!(vertical_strip(&[], 2, 2), Err(Error::NoColours)));
+        assert!(matches!(
+            vertical_strip(&[RED], 0, 2),
+            Err(Error::InvalidSize { .. })
+        ));
+    }
+
+    #[test]
+    fn a_vertical_strip_turns_landscape_sizes_upright() {
+        assert_eq!(
+            Layout::VerticalStrip.upright(Size::HD),
+            Size {
+                width: 1080,
+                height: 1920,
+                dpi: None
+            }
+        );
+        let a3 = Layout::VerticalStrip.upright(Size::A3);
+        assert_eq!((a3.width, a3.height, a3.dpi), (3508, 4961, Some(300)));
+        let square = "1080x1080".parse().unwrap();
+        assert_eq!(Layout::VerticalStrip.upright(square), square);
+        let tall = "600x900".parse().unwrap();
+        assert_eq!(Layout::VerticalStrip.upright(tall), tall);
+        assert_eq!(Layout::Strip.upright(Size::HD), Size::HD);
+        // Presets turn upright; typed sizes are used exactly, even one the
+        // same as a preset.
+        let choice = |text: &str| text.parse::<SizeChoice>().unwrap();
+        assert_eq!(
+            choice("hd").for_layout(Layout::VerticalStrip),
+            Layout::VerticalStrip.upright(Size::HD)
+        );
+        assert_eq!(choice("A2").for_layout(Layout::VerticalStrip).width, 4961);
+        assert_eq!(
+            choice("1920x1080").for_layout(Layout::VerticalStrip),
+            Size::HD
+        );
+        assert_eq!(choice("hd").for_layout(Layout::Strip), Size::HD);
+        assert!(choice("hd").preset && !choice("10x10").preset);
+        assert!("big".parse::<SizeChoice>().is_err());
+        assert_eq!(
+            "Strip-Vertical".parse::<Layout>(),
+            Ok(Layout::VerticalStrip)
+        );
+        assert!(!Layout::VerticalStrip.is_round());
+    }
+
+    #[test]
     fn stripes_are_stretched_to_the_width() {
         let image = strip(&[RED, BLUE], 8, 1).unwrap();
         assert_eq!(
@@ -529,26 +886,201 @@ mod tests {
     }
 
     #[test]
+    fn ring_widths_parse_and_print() {
+        assert_eq!("equal".parse(), Ok(RingWidths::Equal));
+        assert_eq!(" Area ".parse(), Ok(RingWidths::EqualArea));
+        assert_eq!(RingWidths::default(), RingWidths::Equal);
+        assert!(
+            "width"
+                .parse::<RingWidths>()
+                .unwrap_err()
+                .contains("equal or area")
+        );
+        for widths in [RingWidths::Equal, RingWidths::EqualArea] {
+            assert_eq!(widths.to_string().parse(), Ok(widths));
+        }
+        // Rings named by layout have equal widths; the name ignores them.
+        assert_eq!(
+            "rings".parse(),
+            Ok(Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            })
+        );
+        assert_eq!(
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::EqualArea
+            }
+            .to_string(),
+            "rings-in"
+        );
+    }
+
+    #[test]
     fn layouts_parse_and_print() {
         assert_eq!("strip".parse::<Layout>(), Ok(Layout::Strip));
         assert_eq!(" Wheel ".parse::<Layout>(), Ok(Layout::Wheel { hole: 0 }));
-        let err = "spiral".parse::<Layout>().unwrap_err();
-        assert_eq!(err, "expected strip or wheel, got \"spiral\"");
+        assert_eq!(
+            "RINGS".parse::<Layout>(),
+            Ok(Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            })
+        );
+        assert_eq!(
+            "rings-In".parse::<Layout>(),
+            Ok(Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            })
+        );
+        assert_eq!("Spiral".parse::<Layout>(), Ok(Layout::Spiral { turns: 5 }));
+        assert_eq!(
+            "GRID".parse::<Layout>(),
+            Ok(Layout::Grid { row_seconds: 300 })
+        );
+        assert_eq!(
+            "Squares-IN".parse::<Layout>(),
+            Ok(Layout::Squares { inward: true })
+        );
+        assert_eq!(Layout::Squares { inward: false }.to_string(), "squares");
+        assert_eq!(Layout::Squares { inward: true }.to_string(), "squares-in");
+        assert!(!Layout::Squares { inward: false }.is_round());
+        assert_eq!(Layout::Grid { row_seconds: 60 }.to_string(), "grid");
+        assert!(!Layout::Grid { row_seconds: 60 }.is_round());
+        let err = "hexagon".parse::<Layout>().unwrap_err();
+        assert_eq!(
+            err,
+            "expected strip, strip-vertical, wheel, rings, rings-in, squares, squares-in, spiral, grid, skyline, waveform or sunburst, got \"hexagon\""
+        );
+        assert_eq!(Layout::Spiral { turns: 9 }.to_string(), "spiral");
+        assert!(Layout::Spiral { turns: 9 }.is_round());
         assert_eq!(Layout::Strip.to_string(), "strip");
         assert_eq!(Layout::Wheel { hole: 30 }.to_string(), "wheel");
+        assert_eq!(
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal
+            }
+            .to_string(),
+            "rings"
+        );
+        assert_eq!(
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            }
+            .to_string(),
+            "rings-in"
+        );
+        // Every layout reads back from its name, a wheel without its hole.
+        for layout in [
+            Layout::Strip,
+            Layout::VerticalStrip,
+            Layout::Wheel { hole: 0 },
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            },
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal,
+            },
+            Layout::Squares { inward: false },
+            Layout::Squares { inward: true },
+            Layout::Spiral { turns: 5 },
+            Layout::Grid { row_seconds: 300 },
+            Layout::Skyline { mirrored: false },
+            Layout::Skyline { mirrored: true },
+            Layout::Sunburst { hole: 20 },
+        ] {
+            assert_eq!(layout.to_string().parse::<Layout>(), Ok(layout));
+        }
         assert_eq!(Layout::default(), Layout::Strip);
+        assert!(!Layout::Strip.is_round());
+        assert!(Layout::Wheel { hole: 0 }.is_round());
+        assert!(
+            Layout::Rings {
+                inward: true,
+                widths: RingWidths::Equal
+            }
+            .is_round()
+        );
+        assert_eq!(
+            " SkyLine".parse::<Layout>(),
+            Ok(Layout::Skyline { mirrored: false })
+        );
+        assert_eq!(
+            "WAVEFORM".parse::<Layout>(),
+            Ok(Layout::Skyline { mirrored: true })
+        );
+        assert!(!Layout::Skyline { mirrored: true }.is_round());
+        assert!(Layout::Sunburst { hole: 0 }.is_round());
+        assert_eq!(Layout::Sunburst { hole: 45 }.to_string(), "sunburst");
     }
 
     #[test]
     fn draw_uses_the_layout() {
         let colours = [RED, BLUE];
         assert_eq!(
-            draw(&colours, Layout::Strip, 4, 2).unwrap(),
+            draw(&colours, 0, Layout::Strip, 4, 2).unwrap(),
             strip(&colours, 4, 2).unwrap()
         );
-        let wheel_image = draw(&colours, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
+        assert_eq!(
+            draw(&colours, 0, Layout::VerticalStrip, 2, 4).unwrap(),
+            vertical_strip(&colours, 2, 4).unwrap()
+        );
+        let wheel_image = draw(&colours, 0, Layout::Wheel { hole: 20 }, 9, 9).unwrap();
         assert_eq!(wheel_image, wheel(&colours, 9, 9, 20).unwrap());
         assert!(wheel_image.has_alpha());
+        let rings_image = draw(
+            &colours,
+            0,
+            Layout::Rings {
+                inward: false,
+                widths: RingWidths::Equal,
+            },
+            9,
+            9,
+        )
+        .unwrap();
+        assert_eq!(rings_image, rings(&colours, 9, 9, false, false).unwrap());
+        assert_eq!(
+            draw(
+                &colours,
+                0,
+                Layout::Rings {
+                    inward: true,
+                    widths: RingWidths::Equal
+                },
+                9,
+                9
+            )
+            .unwrap(),
+            rings(&colours, 9, 9, true, false).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 0, Layout::Squares { inward: true }, 9, 5).unwrap(),
+            squares(&colours, 9, 5, true).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 0, Layout::Spiral { turns: 2 }, 30, 30).unwrap(),
+            spiral(&colours, 30, 30, 2).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 90_000, Layout::Grid { row_seconds: 60 }, 30, 20).unwrap(),
+            grid(&colours, 90_000, 30, 20, 60).unwrap()
+        );
+        assert!(rings_image.has_alpha());
+        assert_eq!(
+            draw(&colours, 0, Layout::Skyline { mirrored: true }, 8, 6).unwrap(),
+            skyline(&colours, 8, 6, true).unwrap()
+        );
+        assert_eq!(
+            draw(&colours, 0, Layout::Sunburst { hole: 30 }, 20, 20).unwrap(),
+            sunburst(&colours, 20, 20, 30).unwrap()
+        );
     }
 
     #[test]
@@ -688,6 +1220,8 @@ mod tests {
             );
         }
         assert_eq!(Size::HD.to_string(), "1920x1080");
+        assert_eq!(Size::preset(" 4K"), Some(Size::UHD_4K));
+        assert_eq!(Size::preset("1920x1080"), None);
         assert_eq!(Size::A3.to_string(), "4961x3508 at 300 DPI");
     }
 
@@ -747,6 +1281,82 @@ mod tests {
         assert_eq!(dims.unit, png::Unit::Meter);
         // The pixels are unchanged.
         assert_eq!(decode(&marked).2, decode(&plain).2);
+    }
+
+    /// A PNG's text chunks other than XMP, as (keyword, text, true when
+    /// UTF-8 `iTXt`), sorted by keyword.
+    fn text_chunks(bytes: &[u8]) -> Vec<(String, String, bool)> {
+        let reader = png::Decoder::new(std::io::Cursor::new(bytes))
+            .read_info()
+            .unwrap();
+        let info = reader.info();
+        let latin1 = info
+            .uncompressed_latin1_text
+            .iter()
+            .map(|chunk| (chunk.keyword.clone(), chunk.text.clone(), false));
+        let utf8 = info
+            .utf8_text
+            .iter()
+            .filter(|chunk| chunk.keyword != XMP_KEYWORD)
+            .map(|chunk| (chunk.keyword.clone(), chunk.get_text().unwrap(), true));
+        let mut all: Vec<_> = latin1.chain(utf8).collect();
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn text_chunks_hold_only_what_png_allows_in_them() {
+        let image = strip(&[RED], 1, 1).unwrap().with_metadata(Metadata {
+            // NUL is allowed in no text chunk: it becomes U+FFFD, which only
+            // iTXt can hold.
+            title: "A\0B".to_owned(),
+            // A control character (a Linux file name may hold one) is not
+            // printable Latin-1, so it needs iTXt; so do a tab and a
+            // no-break space (U+00A0, not among tEXt's printable ones).
+            software: "frameprint\u{1}x\tnbsp\u{a0}".to_owned(),
+            // Printable Latin-1 and line feeds stay in tEXt.
+            description: "Caf\u{e9} ~ \u{a1}\u{ff}\nnext line".to_owned(),
+        });
+        let mut bytes = Vec::new();
+        image.encode_png(&mut bytes).unwrap();
+        assert_eq!(
+            text_chunks(&bytes),
+            [
+                (
+                    "Description".to_owned(),
+                    "Caf\u{e9} ~ \u{a1}\u{ff}\nnext line".to_owned(),
+                    false
+                ),
+                (
+                    "Software".to_owned(),
+                    "frameprint\u{1}x\tnbsp\u{a0}".to_owned(),
+                    true
+                ),
+                ("Title".to_owned(), "A\u{fffd}B".to_owned(), true),
+            ]
+        );
+        // No NUL anywhere a chunk's text is stored.
+        let text = |name: &[u8]| {
+            let at = bytes.windows(4).position(|window| window == name).unwrap();
+            let length = u32::from_be_bytes(bytes[at - 4..at].try_into().unwrap());
+            (at, usize::try_from(length).unwrap())
+        };
+        for name in [b"tEXt", b"iTXt"] {
+            let (at, length) = text(name);
+            let data = &bytes[at + 4..at + 4 + length];
+            let keyword_end = data.iter().position(|&b| b == 0).unwrap();
+            let after = if name == b"iTXt" {
+                // Compression flag and method, then language and translated
+                // keyword, each ended by a NUL.
+                let rest = &data[keyword_end + 3..];
+                let language_end = rest.iter().position(|&b| b == 0).unwrap();
+                let rest = &rest[language_end + 1..];
+                &rest[rest.iter().position(|&b| b == 0).unwrap() + 1..]
+            } else {
+                &data[keyword_end + 1..]
+            };
+            assert!(!after.contains(&0), "{name:?}: {after:?}");
+        }
     }
 
     #[test]

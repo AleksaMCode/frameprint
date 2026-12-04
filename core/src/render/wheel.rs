@@ -18,7 +18,7 @@ const SAMPLES: u32 = 4;
 /// A pixel is sampled more finely when its centre is closer than this to an
 /// edge, in pixels: just over half a pixel's diagonal, so any pixel an edge
 /// passes through is caught.
-const EDGE_MARGIN: f64 = 0.75;
+pub(super) const EDGE_MARGIN: f64 = 0.75;
 
 /// Where a wheel sits on its canvas, in pixels: centred, as large as fits.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -46,10 +46,16 @@ impl Geometry {
         }
     }
 
+    /// The radius `share` of the way from the hole (or the centre) to the
+    /// rim: where a sunburst's ray of that height ends.
+    pub fn reach(&self, share: f64) -> f64 {
+        self.inner + share * (self.outer - self.inner)
+    }
+
     /// Where the point (`x`, `y`) falls: its distance from the centre and its
     /// position around the wheel as a fraction of a turn, from 0 at 12
     /// o'clock increasing clockwise, below 1.
-    fn polar(&self, x: f64, y: f64) -> (f64, f64) {
+    pub(super) fn polar(&self, x: f64, y: f64) -> (f64, f64) {
         let dx = x - self.centre_x;
         let up = self.centre_y - y;
         let radius = (dx * dx + up * up).sqrt();
@@ -91,7 +97,8 @@ impl Geometry {
 }
 
 /// The slice at `turn` (a fraction of a full turn) of `slices` equal slices.
-fn slice_of(turn: f64, slices: usize) -> usize {
+/// Also the ring at a fraction of the radius (see [`super::rings`]).
+pub(super) fn slice_of(turn: f64, slices: usize) -> usize {
     #[expect(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -102,7 +109,7 @@ fn slice_of(turn: f64, slices: usize) -> usize {
 }
 
 /// A slice count as `f64`. Counts are far below 2^52, so this is exact.
-fn count_f64(count: usize) -> f64 {
+pub(super) fn count_f64(count: usize) -> f64 {
     #[expect(
         clippy::cast_precision_loss,
         reason = "stripe counts are far below 2^52"
@@ -126,18 +133,38 @@ fn count_f64(count: usize) -> f64 {
 /// [`Error::NoColours`] for no stripes, [`Error::InvalidSize`] for a size
 /// outside the limits.
 pub fn wheel(colours: &[Srgb8], width: u32, height: u32, hole: u8) -> Result<Image, Error> {
+    let geometry = Geometry::new(width, height, hole);
+    paint(
+        colours,
+        width,
+        height,
+        |x, y| geometry.near_an_edge(x, y, colours.len()),
+        |x, y| geometry.slice_at(x, y, colours.len()),
+    )
+}
+
+/// Draws a round layout on a `width` × `height` RGBA canvas: `stripe_at`
+/// gives the stripe a point falls in (`None` for none, left transparent),
+/// and pixels whose centre is `near_an_edge` are sampled 4 × 4 times, as
+/// [`wheel`] describes.
+pub(super) fn paint(
+    colours: &[Srgb8],
+    width: u32,
+    height: u32,
+    near_an_edge: impl Fn(f64, f64) -> bool + Sync,
+    stripe_at: impl Fn(f64, f64) -> Option<usize> + Sync,
+) -> Result<Image, Error> {
     if colours.is_empty() {
         return Err(Error::NoColours);
     }
     let bytes = checked_bytes(width, height, 4)?;
-    let geometry = Geometry::new(width, height, hole);
     let row_bytes = usize::try_from(width).unwrap_or(usize::MAX) * 4;
     let mut data = vec![0_u8; bytes];
     data.par_chunks_mut(row_bytes)
         .zip(0..height)
         .for_each(|(row, y)| {
             for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(0..width) {
-                *pixel = shade(&geometry, colours, x, y);
+                *pixel = shade(colours, x, y, &near_an_edge, &stripe_at);
             }
         });
     Ok(Image {
@@ -146,17 +173,144 @@ pub fn wheel(colours: &[Srgb8], width: u32, height: u32, hole: u8) -> Result<Ima
         data,
         dpi: None,
         alpha: true,
+        metadata: None,
     })
 }
 
+/// Reports the stripes in one pixel: called with a pixel's left and top
+/// edges and a callback taking a stripe and the share of the pixel it
+/// covers (0 to 1).
+pub(super) type Cover<'a> = dyn Fn(f64, f64, &mut dyn FnMut(usize, f64)) + Sync + 'a;
+
+/// Draws a layout whose shapes' share of a pixel can be worked out exactly,
+/// on a `width` × `height` RGBA canvas. A pixel whose centre is not
+/// `near_an_edge` takes the colour of the stripe `stripe_at` its centre
+/// (transparent for `None`). Any other pixel mixes the stripes `cover`
+/// reports in linear light, each by the share of the pixel it covers, and
+/// that coverage becomes its opacity. Unlike sampling on a fixed pattern,
+/// every stripe counts, however thin, and none can be picked out or
+/// dropped by lining up with the pattern; a border along a pixel's edge
+/// stays sharp.
+pub(super) fn paint_by_area(
+    colours: &[Srgb8],
+    width: u32,
+    height: u32,
+    near_an_edge: impl Fn(f64, f64) -> bool + Sync,
+    stripe_at: impl Fn(f64, f64) -> Option<usize> + Sync,
+    cover: &Cover<'_>,
+) -> Result<Image, Error> {
+    if colours.is_empty() {
+        return Err(Error::NoColours);
+    }
+    let bytes = checked_bytes(width, height, 4)?;
+    let linear: Vec<LinearRgb> = colours.iter().map(|colour| colour.to_linear()).collect();
+    let row_bytes = usize::try_from(width).unwrap_or(usize::MAX) * 4;
+    let mut data = vec![0_u8; bytes];
+    data.par_chunks_mut(row_bytes)
+        .zip(0..height)
+        .for_each(|(row, y)| {
+            for (pixel, x) in row.as_chunks_mut::<4>().0.iter_mut().zip(0..width) {
+                let (left, top) = (f64::from(x), f64::from(y));
+                let (centre_x, centre_y) = (left + 0.5_f64, top + 0.5_f64);
+                *pixel = if near_an_edge(centre_x, centre_y) {
+                    mix(&linear, left, top, cover)
+                } else {
+                    stripe_at(centre_x, centre_y)
+                        .and_then(|stripe| colours.get(stripe))
+                        .map_or([0; 4], |c| [c.r, c.g, c.b, u8::MAX])
+                };
+            }
+        });
+    Ok(Image {
+        width,
+        height,
+        data,
+        dpi: None,
+        alpha: true,
+        metadata: None,
+    })
+}
+
+/// The RGBA value of the pixel at (`left`, `top`): the stripes `cover`
+/// reports, mixed by their shares, with their total share as opacity.
+fn mix(linear: &[LinearRgb], left: f64, top: f64, cover: &Cover<'_>) -> [u8; 4] {
+    let mut sum = LinearRgb::new(0.0_f64, 0.0_f64, 0.0_f64);
+    let mut covered = 0.0_f64;
+    cover(left, top, &mut |stripe, share| {
+        if let Some(colour) = linear.get(stripe)
+            && share > 0.0_f64
+        {
+            sum.r += share * colour.r;
+            sum.g += share * colour.g;
+            sum.b += share * colour.b;
+            covered += share;
+        }
+    });
+    if covered <= 0.0_f64 {
+        return [0; 4];
+    }
+    let colour = LinearRgb::new(sum.r / covered, sum.g / covered, sum.b / covered).to_srgb8();
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the coverage is clamped to 0 to 1, so the product is 0 to 255"
+    )]
+    let alpha = (covered.min(1.0_f64) * 255.0_f64).round() as u8;
+    [colour.r, colour.g, colour.b, alpha]
+}
+
+/// The length of the overlap of `low..high` and `from..to`, 0 if none.
+pub(super) fn overlap(low: f64, high: f64, from: f64, to: f64) -> f64 {
+    (high.min(to) - low.max(from)).max(0.0_f64)
+}
+
+/// Checks a layout's `near_an_edge` on a `width` × `height` canvas: wherever
+/// a pixel is left plain, a 16 × 16 grid of points in it all fall where its
+/// centre does, by `stripe_at` (in one stripe, or outside them all).
+#[cfg(test)]
+#[track_caller]
+pub(super) fn assert_plain_pixels_are_whole(
+    width: u32,
+    height: u32,
+    near_an_edge: impl Fn(f64, f64) -> bool,
+    stripe_at: impl Fn(f64, f64) -> Option<usize>,
+) {
+    const POINTS: u32 = 16;
+    for y in 0..height {
+        for x in 0..width {
+            let (x, y) = (f64::from(x) + 0.5_f64, f64::from(y) + 0.5_f64);
+            if near_an_edge(x, y) {
+                continue;
+            }
+            let centre = stripe_at(x, y);
+            for row in 0..POINTS {
+                for column in 0..POINTS {
+                    let offset = |i: u32| (f64::from(i) + 0.5_f64) / f64::from(POINTS) - 0.5_f64;
+                    let (px, py) = (x + offset(column), y + offset(row));
+                    assert_eq!(
+                        stripe_at(px, py),
+                        centre,
+                        "{width}×{height}: pixel ({x}, {y}) is plain, but ({px}, {py}) differs"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// The RGBA value of pixel (`x`, `y`).
-fn shade(geometry: &Geometry, colours: &[Srgb8], x: u32, y: u32) -> [u8; 4] {
+fn shade(
+    colours: &[Srgb8],
+    x: u32,
+    y: u32,
+    near_an_edge: impl Fn(f64, f64) -> bool,
+    stripe_at: impl Fn(f64, f64) -> Option<usize>,
+) -> [u8; 4] {
     let (left, top) = (f64::from(x), f64::from(y));
     let (centre_x, centre_y) = (left + 0.5_f64, top + 0.5_f64);
-    if !geometry.near_an_edge(centre_x, centre_y, colours.len()) {
-        return geometry
-            .slice_at(centre_x, centre_y, colours.len())
-            .and_then(|slice| colours.get(slice))
+    if !near_an_edge(centre_x, centre_y) {
+        return stripe_at(centre_x, centre_y)
+            .and_then(|stripe| colours.get(stripe))
             .map_or([0; 4], |c| [c.r, c.g, c.b, u8::MAX]);
     }
     let mut mean = LinearMean::new();
@@ -165,9 +319,8 @@ fn shade(geometry: &Geometry, colours: &[Srgb8], x: u32, y: u32) -> [u8; 4] {
         for column in 0..SAMPLES {
             let sample_x = left + (f64::from(column) + 0.5_f64) * step;
             let sample_y = top + (f64::from(row) + 0.5_f64) * step;
-            if let Some(colour) = geometry
-                .slice_at(sample_x, sample_y, colours.len())
-                .and_then(|slice| colours.get(slice))
+            if let Some(colour) =
+                stripe_at(sample_x, sample_y).and_then(|stripe| colours.get(stripe))
             {
                 mean.add_srgb8(*colour);
             }

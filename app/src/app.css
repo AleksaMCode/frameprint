@@ -1,0 +1,544 @@
+:root {
+  --bg: #f4f4f2;
+  --panel: #ffffff;
+  --text: #1d1d1b;
+  --muted: #6b6b66;
+  --line: #deddd8;
+  --accent: #3d5afe;
+  --accent-text: #ffffff;
+  --error: #c62828;
+  --checker-a: #e9e8e4;
+  --checker-b: #f7f7f5;
+  color-scheme: light dark;
+  font-family: system-ui, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  font-size: 14px;
+  color: var(--text);
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #161615;
+    --panel: #20201e;
+    --text: #ecebe6;
+    --muted: #a3a29c;
+    --line: #34332f;
+    --accent: #8c9eff;
+    --accent-text: #10123a;
+    --error: #ef9a9a;
+    --checker-a: #262624;
+    --checker-b: #1c1c1a;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+}
+
+main {
+  display: grid;
+  grid-template-columns: 320px 1fr;
+  height: 100%;
+}
+
+main.dragging .frame {
+  outline: 3px dashed var(--accent);
+  outline-offset: -12px;
+}
+
+/* The sidebar always keeps room for its scrollbar, inside its right padding
+   (8 px of room and 8 px of padding make the 16 px on the left), so opening a
+   section or showing more settings never moves the controls when the
+   scrollbar appears. The scrollbar is drawn slim, at a width of its own, as
+   the system's (17 px on Windows, none with overlay scrollbars) differs. */
+aside {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 20px 8px 20px 16px;
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+
+aside::-webkit-scrollbar {
+  width: 8px;
+}
+
+aside::-webkit-scrollbar-thumb {
+  border-radius: 4px;
+  background: var(--line);
+}
+
+aside::-webkit-scrollbar-thumb:hover {
+  background: var(--muted);
+}
+
+/* When the controls are taller than the window the sidebar scrolls; without
+   this, items with overflow: hidden (the file name, the layout switch) would
+   be squashed to fit instead. */
+aside > * {
+  flex-shrink: 0;
+}
+
+h1 {
+  margin: 0;
+  font-size: 20px;
+  letter-spacing: 0.02em;
+}
+
+.tagline,
+.hint {
+  margin: 2px 0 0;
+  color: var(--muted);
+}
+
+.hint {
+  margin-top: -6px;
+  font-size: 12px;
+  text-align: center;
+}
+
+.file {
+  margin: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 12px 0 0;
+  border: none;
+  border-top: 1px solid var(--line);
+}
+
+legend,
+.advanced summary {
+  padding: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+/* A section like the fieldsets, collapsed until its heading is clicked. */
+.advanced summary {
+  display: flex;
+  align-items: center;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+
+.advanced summary::-webkit-details-marker {
+  display: none;
+}
+
+.advanced summary::before {
+  content: "";
+  width: 0;
+  height: 0;
+  border-top: 4px solid transparent;
+  border-bottom: 4px solid transparent;
+  border-left: 5px solid currentcolor;
+  margin-right: 6px;
+  transition: transform 0.15s;
+}
+
+/* The rule after the heading, as on the fieldsets' legends. */
+.advanced summary::after {
+  content: "";
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+
+.advanced[open] summary::before {
+  transform: rotate(90deg);
+}
+
+.advanced summary.invalid {
+  color: var(--error);
+}
+
+.advanced .fields {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
+label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+output {
+  float: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+select,
+input[type="number"],
+input[type="text"],
+button {
+  font: inherit;
+  color: inherit;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+}
+
+/* Menus and typed fields are all the same size: as wide as the sidebar
+   (a menu would otherwise grow to fit its longest option and push the
+   sidebar into scrolling sideways) and the same height (a menu is a little
+   taller on its own). */
+select,
+input[type="number"],
+input[type="text"] {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: 35px;
+}
+
+/* Sliders span the same width, without the browser's own side margins. */
+input[type="range"] {
+  width: 100%;
+  margin: 0;
+}
+
+input.invalid {
+  border-color: var(--error);
+}
+
+/* A checkbox sits beside its label, not above it, in the accent colour. */
+label.check {
+  flex-direction: row;
+  gap: 8px;
+  align-items: center;
+  cursor: pointer;
+}
+
+input[type="checkbox"] {
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+/* Under the custom size's fields, when together they are too large. */
+.size-note {
+  margin: -6px 0 0;
+  color: var(--error);
+  font-size: 12px;
+}
+
+button {
+  cursor: pointer;
+}
+
+button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+button.primary {
+  padding: 10px;
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+  font-weight: 600;
+}
+
+.save {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.preview {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 20px;
+  gap: 12px;
+}
+
+.frame {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-height: 0;
+  align-items: center;
+  justify-content: center;
+}
+
+canvas {
+  display: block;
+  /* A checkerboard shows where the wheel is transparent. */
+  background: repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0 / 16px
+    16px;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.15);
+}
+
+canvas.hidden {
+  display: none;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  text-align: center;
+}
+
+.empty p {
+  margin: 0;
+}
+
+.empty .hint-small {
+  font-size: 12px;
+}
+
+.preview > footer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 56px;
+}
+
+.preview > footer p {
+  margin: 0;
+}
+
+.progress {
+  display: grid;
+  grid-template-columns: 180px 1fr auto;
+  gap: 12px;
+  align-items: center;
+}
+
+progress {
+  width: 100%;
+}
+
+.details,
+.notice {
+  color: var(--muted);
+}
+
+.error {
+  color: var(--error);
+}
+
+.banner {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+}
+
+/* A button that looks like a link: for opening pages and small actions. */
+button.link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+/* Pushed to the bottom of the sidebar when there is room. */
+.sidebar-footer {
+  margin-top: auto;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+  text-align: center;
+  font-size: 12px;
+}
+
+dialog.about {
+  width: min(560px, calc(100vw - 32px));
+  max-height: calc(100vh - 32px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: var(--text);
+  background: var(--panel);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.35);
+}
+
+/* Opening fades the panel in while it grows from 96%, with the dimmed
+   backdrop fading in too; closing plays it back, a little faster. `display`
+   and `overlay` transition discretely, so the panel stays shown, on top,
+   until it has faded out, whichever way it was closed (Esc, Close, a click
+   outside). Without @starting-style support it simply appears, as before. */
+dialog.about,
+dialog.about::backdrop {
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.14s;
+  transition-timing-function: ease-in;
+  transition-behavior: allow-discrete;
+}
+
+dialog.about {
+  opacity: 0;
+  transform: scale(0.96);
+}
+
+dialog.about[open] {
+  opacity: 1;
+  transform: none;
+}
+
+dialog.about::backdrop {
+  background: rgb(0 0 0 / 0.45);
+  opacity: 0;
+}
+
+dialog.about[open]::backdrop {
+  opacity: 1;
+}
+
+dialog.about[open],
+dialog.about[open]::backdrop {
+  transition-duration: 0.18s;
+  transition-timing-function: ease-out;
+}
+
+@starting-style {
+  dialog.about[open] {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+
+  dialog.about[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+/* No movement for people who ask the system for less: open and close at once. */
+@media (prefers-reduced-motion: reduce) {
+  dialog.about,
+  dialog.about::backdrop {
+    transition: none;
+  }
+}
+
+.about-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 24px;
+}
+
+.about-header {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+}
+
+.about-header h2 {
+  margin: 0;
+  font-size: 20px;
+}
+
+.about-version {
+  margin: 4px 0 0;
+}
+
+.about-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  margin: 0;
+}
+
+.about-facts dt {
+  color: var(--muted);
+}
+
+.about-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A link following text on the same line, like "MIT  View licence". */
+button.after-text {
+  margin-left: 8px;
+}
+
+.about h3 {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.about section p {
+  margin: 0 0 6px;
+  line-height: 1.45;
+}
+
+.about-path {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  align-items: center;
+}
+
+.about-licence,
+.about-details {
+  max-height: 180px;
+  margin: 0 0 8px;
+  padding: 10px 12px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  font-size: 12px;
+  white-space: pre-wrap;
+  user-select: text;
+}
+
+.about-footer {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.about-footer button.primary {
+  min-width: 96px;
+}

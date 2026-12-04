@@ -2,6 +2,7 @@
 name = "xtask"
 description = "Development tasks for frameprint (run with `cargo xtask <task>`)."
 version.workspace = true
+authors.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -9,10 +10,12 @@ publish.workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
-frameprint-core = { version = "0.1.0", path = "../core" }
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+frameprint-core.workspace = true
 hex = "0.4.3"
 lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "optimization", "xz"] }
 serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
 sha2 = "0.11.3"
 tar = "0.4.46"
 toml = "1.2.3"

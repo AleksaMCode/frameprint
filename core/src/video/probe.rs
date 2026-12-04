@@ -2,12 +2,11 @@
 
 use std::fmt;
 use std::path::Path;
-use std::process::Command;
 
 use serde::Deserialize;
 
-use super::{Error, input_arg, tail};
-use crate::ffmpeg::Tool;
+use super::{Error, command_line, input_arg, tail};
+use crate::ffmpeg::{self, Tool};
 
 /// A positive rational number, e.g. the frame rate `30000/1001`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,12 +31,35 @@ impl Rational {
     pub fn as_f64(self) -> f64 {
         f64::from(self.num) / f64::from(self.den)
     }
+
+    /// The value for people: `24` for a whole number, otherwise the
+    /// fraction and its value, `24000/1001 (23.976)`.
+    pub fn readable(self) -> String {
+        if self.den == 1 {
+            self.num.to_string()
+        } else {
+            format!("{self} ({:.3})", self.as_f64())
+        }
+    }
 }
 
 impl fmt::Display for Rational {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}/{}", self.num, self.den)
     }
+}
+
+/// How a video stream's timestamps count time, so a time can be turned into
+/// one exactly (see [`crate::video::Part`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    /// The length of one tick, in seconds: `1/90000` in MPEG-TS, often
+    /// `1/1000` in Matroska.
+    pub time_base: Rational,
+    /// When the file starts on that clock, in microseconds: FFmpeg counts
+    /// every time from there. Often 0; 1.4 s in a typical MPEG-TS; negative
+    /// for some MP4s.
+    pub start_us: i64,
 }
 
 /// What frameprint needs to know about a video stream.
@@ -56,6 +78,8 @@ pub struct VideoInfo {
     pub duration: f64,
     /// Frame count stored in the container, if any. Often missing or rough.
     pub frame_count: Option<u64>,
+    /// The stream's clock, if its time base is known.
+    pub clock: Option<Clock>,
 }
 
 impl VideoInfo {
@@ -100,6 +124,7 @@ struct ProbeStream {
     nb_frames: Option<String>,
     duration: Option<String>,
     start_time: Option<String>,
+    time_base: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -111,6 +136,34 @@ struct ProbeFormat {
 /// A finite number of seconds from ffprobe, which writes `N/A` when unknown.
 fn seconds(text: Option<&str>) -> Option<f64> {
     text?.trim().parse::<f64>().ok().filter(|s| s.is_finite())
+}
+
+/// A time ffprobe writes in seconds, such as `1.400000` or `-0.041000`, in
+/// whole microseconds, read exactly: `None` for `N/A` or anything else that
+/// is not such a number. Digits past the sixth decimal are dropped; ffprobe
+/// writes six, the microseconds FFmpeg keeps such times in.
+fn micros(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let (negative, text) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text),
+    };
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let (whole, fraction) = match text.split_once('.') {
+        Some((whole, fraction)) if digits(fraction) => (whole, fraction),
+        Some(_) => return None,
+        None => (text, ""),
+    };
+    if !digits(whole) {
+        return None;
+    }
+    let mut micros: i64 = whole.parse::<i64>().ok()?.checked_mul(1_000_000)?;
+    let mut scale = 100_000;
+    for digit in fraction.bytes().take(6) {
+        micros = micros.checked_add(i64::from(digit - b'0') * scale)?;
+        scale /= 10;
+    }
+    Some(if negative { -micros } else { micros })
 }
 
 /// How long after the file's start a stream starts, in seconds: 0 when
@@ -129,8 +182,10 @@ fn delay(stream_start: Option<&str>, file_start: Option<&str>) -> f64 {
 /// [`Error::Run`] or [`Error::Failed`] if `ffprobe` cannot run or fails, and
 /// the errors of [`parse_probe_output`].
 pub fn probe(ffprobe: &Path, input: &Path) -> Result<VideoInfo, Error> {
-    let output = Command::new(ffprobe)
-        .args(probe_args(input)?)
+    let args = probe_args(input)?;
+    log::debug!("running {}", command_line(ffprobe, &args));
+    let output = ffmpeg::command(ffprobe)
+        .args(args)
         .output()
         .map_err(|source| Error::Run {
             path: ffprobe.to_path_buf(),
@@ -156,7 +211,7 @@ fn probe_args(input: &Path) -> Result<Vec<std::ffi::OsString>, Error> {
         "-select_streams",
         "V:0",
         "-show_entries",
-        "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time:\n         format=duration,start_time",
+        "stream=width,height,avg_frame_rate,r_frame_rate,nb_frames,duration,start_time,time_base:\n         format=duration,start_time",
         "-of",
         "json",
     ]
@@ -215,6 +270,15 @@ pub fn parse_probe_output(json: &str, input: &Path) -> Result<VideoInfo, Error> 
             .ok_or_else(|| bad("unknown duration"))?,
     };
     let frame_count = stream.nb_frames.and_then(|n| n.trim().parse().ok());
+    // FFmpeg counts from the file's start when it knows it, else from 0.
+    let clock = stream
+        .time_base
+        .as_deref()
+        .and_then(Rational::parse)
+        .map(|time_base| Clock {
+            time_base,
+            start_us: format.start_time.as_deref().and_then(micros).unwrap_or(0),
+        });
 
     Ok(VideoInfo {
         width,
@@ -222,6 +286,7 @@ pub fn parse_probe_output(json: &str, input: &Path) -> Result<VideoInfo, Error> 
         frame_rate,
         duration,
         frame_count,
+        clock,
     })
 }
 
@@ -268,6 +333,15 @@ mod tests {
         for bad in ["0/0", "24/0", "0/1", "-24/1", "x/1", "24/y", "", "1/2/3"] {
             assert_eq!(Rational::parse(bad), None, "{bad:?}");
         }
+        assert_eq!(Rational { num: 25, den: 1 }.readable(), "25");
+        assert_eq!(
+            Rational {
+                num: 24000,
+                den: 1001
+            }
+            .readable(),
+            "24000/1001 (23.976)"
+        );
         let rate = Rational::parse("30000/1001").unwrap();
         assert_eq!(rate.to_string(), "30000/1001");
         assert!((rate.as_f64() - 29.970_029_970_029_97).abs() < 1e-12);
@@ -414,6 +488,55 @@ mod tests {
     }
 
     #[test]
+    fn the_clock_is_the_stream_s_time_base_from_the_file_s_start() {
+        let json = DELAYED_MP4
+            .replace(
+                r#""avg_frame_rate": "24/1""#,
+                r#""avg_frame_rate": "24/1", "time_base": "1/90000""#,
+            )
+            .replace(r#""start_time": "0.000000""#, r#""start_time": "1.400000""#);
+        assert_eq!(
+            parse(&json).unwrap().clock,
+            Some(Clock {
+                time_base: Rational { num: 1, den: 90000 },
+                start_us: 1_400_000,
+            })
+        );
+        // An unknown file start counts from 0, as FFmpeg does.
+        let unknown = json.replace(r#""start_time": "1.400000""#, r#""start_time": "N/A""#);
+        assert_eq!(parse(&unknown).unwrap().clock.unwrap().start_us, 0);
+        // Without a time base there is no clock.
+        assert_eq!(parse(DELAYED_MP4).unwrap().clock, None);
+        let bad = json.replace(r#""1/90000""#, r#""0/0""#);
+        assert_eq!(parse(&bad).unwrap().clock, None);
+    }
+
+    #[test]
+    fn times_in_seconds_are_read_to_the_microsecond_exactly() {
+        assert_eq!(micros("1.400000"), Some(1_400_000));
+        assert_eq!(micros("-0.041000"), Some(-41_000));
+        assert_eq!(micros("0.000001"), Some(1));
+        assert_eq!(micros(" 2 "), Some(2_000_000));
+        assert_eq!(micros("2.5"), Some(2_500_000));
+        assert_eq!(micros("0.1234567"), Some(123_456));
+        assert_eq!(micros("95443.717678"), Some(95_443_717_678));
+        for bad in [
+            "N/A",
+            "",
+            "-",
+            ".5",
+            "1.",
+            "1.2.3",
+            "1e3",
+            "+1",
+            "x",
+            "99999999999999999",
+        ] {
+            assert_eq!(micros(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
     fn unreadable_frame_count_is_ignored() {
         let json = MP4.replace(r#""nb_frames": "30""#, r#""nb_frames": "N/A""#);
         assert_eq!(parse(&json).unwrap().frame_count, None);
@@ -427,6 +550,7 @@ mod tests {
             frame_rate: Rational { num: 24, den: 1 },
             duration,
             frame_count: None,
+            clock: None,
         };
         assert_eq!(info(2.0).expected_frames(), 48);
         assert_eq!(info(2.02).expected_frames(), 48);
@@ -443,6 +567,7 @@ mod tests {
             frame_rate: Rational { num: 24, den: 1 },
             duration,
             frame_count: None,
+            clock: None,
         };
         assert_eq!(info(2.0).duration_ms(), 2000);
         assert_eq!(info(1.0004).duration_ms(), 1000);

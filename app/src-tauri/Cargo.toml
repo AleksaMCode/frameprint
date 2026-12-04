@@ -1,0 +1,42 @@
+[package]
+name = "frameprint-app"
+description = "Desktop app for frameprint: turns a video into a movie barcode."
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "frameprint_app"
+path = "src/lib.rs"
+
+[[bin]]
+name = "frameprint"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.8.0", features = [] }
+
+[dependencies]
+frameprint-core.workspace = true
+log = "0.4.35"
+serde = { version = "1.0.229", features = ["derive"] }
+tauri = { version = "2.13.0", features = [] }
+tauri-plugin-clipboard-manager = "2.5.0"
+tauri-plugin-dialog = "2.9.0"
+tauri-plugin-log = "2.10.2"
+tauri-plugin-opener = "2.7.3"
+time = { version = "0.3.55", features = ["local-offset"] }
+
+[dev-dependencies]
+log = "0.4.35"
+png = "0.18.1"
+serde_json = "1.0.154"
+tempfile = "3.27.0"
+time = { version = "0.3.55", features = ["macros"] }
+
+[lints]
+workspace = true
