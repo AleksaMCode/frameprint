@@ -3,11 +3,11 @@
 
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Rust 1.100.1](https://img.shields.io/badge/rust-1.100.1-B7410E.svg?logo=Rust)](https://releases.rs/docs/1.100.1/)
-[![Code style (Rust): rustfmt](https://img.shields.io/badge/code%20style%20-rustfmt-e3773e.svg)](https://rust-lang.github.io/rustfmt)
+[![Code style (Rust): rustfmt](https://img.shields.io/badge/code%20style%20(rust)-rustfmt-e3773e.svg)](https://rust-lang.github.io/rustfmt)
 [![Tauri 2.13.0](https://img.shields.io/badge/tauri-2.13.0-24C8DB.svg?logo=tauri)](https://github.com/tauri-apps/tauri/releases/tag/tauri-v2.13.0)
 [![Svelte 5.59.2](https://img.shields.io/badge/svelte-5.59.2-FF3E00.svg?logo=svelte)](https://github.com/sveltejs/svelte/releases/tag/svelte%405.59.2)
 [![Node 26.13.0](https://img.shields.io/badge/node-26.13.0-3C873A.svg?logo=node.js)](https://nodejs.org/en/blog/release/v26.13.0)
-[![Code style (TS): Prettier](https://img.shields.io/badge/code%20style-prettier-ff69b4.svg)](https://github.com/prettier/prettier)
+[![Code style (TS): Prettier](https://img.shields.io/badge/code%20style%20(ts)-prettier-ff69b4.svg?logo=prettier)](https://github.com/prettier/prettier)
 ![](https://img.shields.io/github/v/release/AleksaMCode/frameprint)
 [![CI](https://github.com/AleksaMCode/frameprint/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AleksaMCode/frameprint/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/AleksaMCode/frameprint/branch/main/graph/badge.svg)](https://codecov.io/gh/AleksaMCode/frameprint)
