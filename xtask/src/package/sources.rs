@@ -16,7 +16,7 @@ use crate::ffmpeg::{Opener, PINS_FILE, checksum, under};
 use super::archive;
 use super::licences::{mirror_tag, mirror_url};
 
-/// Downloads larger than this are cut off.
+/// Downloads larger than this are refused.
 const MAX_DOWNLOAD_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 
 /// One file to download.
@@ -117,9 +117,14 @@ pub fn readme(pins: &Pins) -> String {
 ///
 /// # Errors
 ///
-/// When a download fails, a pinned checksum does not match, or a file
-/// already there cannot be read.
+/// When a download fails or is larger than 2 GiB, a pinned checksum does not
+/// match, or a file already there cannot be read.
 pub fn run_with(root: &Path, open: &mut Opener<'_>) -> Result<PathBuf> {
+    run_limited(root, open, MAX_DOWNLOAD_BYTES)
+}
+
+/// [`run_with`], with downloads of at most `limit` bytes.
+fn run_limited(root: &Path, open: &mut Opener<'_>, limit: u64) -> Result<PathBuf> {
     let pins = Pins::load(&under(root, PINS_FILE))?;
     let dest = under(root, &["release", &mirror_tag(&pins)]);
     fs::create_dir_all(&dest).with_context(|| format!("could not create {}", dest.display()))?;
@@ -132,12 +137,13 @@ pub fn run_with(root: &Path, open: &mut Opener<'_>) -> Result<PathBuf> {
             continue;
         }
         println!("Downloading {}", download.url);
-        let reader = open(&download.url)?.take(MAX_DOWNLOAD_BYTES);
+        let reader = open(&download.url)?;
         match &download.sha256 {
+            // Cut off at the limit, a build cannot match its pin.
             Some(sha256) => {
-                checksum::save_verified(reader, &path, sha256)?;
+                checksum::save_verified(reader.take(limit), &path, sha256)?;
             }
-            None => save(reader, &path)?,
+            None => save(reader, &path, limit)?,
         }
     }
     fs::write(dest.join("README.txt"), readme(&pins))?;
@@ -146,11 +152,31 @@ pub fn run_with(root: &Path, open: &mut Opener<'_>) -> Result<PathBuf> {
     Ok(dest)
 }
 
-fn save(mut reader: impl Read, path: &Path) -> Result<()> {
+/// Saves `reader` at `path` if it holds at most `limit` bytes. A larger or
+/// failed download is an error and leaves no file behind, so no cut-off copy
+/// can be listed in `SHA256SUMS`.
+fn save(reader: impl Read, path: &Path, limit: u64) -> Result<()> {
+    let result = save_at_most(reader, path, limit);
+    if result.is_err() {
+        // Best effort: the error matters more than a failed cleanup.
+        let _ = fs::remove_file(path);
+    }
+    result
+}
+
+fn save_at_most(reader: impl Read, path: &Path, limit: u64) -> Result<()> {
     let mut file =
         File::create(path).with_context(|| format!("could not create {}", path.display()))?;
-    io::copy(&mut reader, &mut file)
+    // One byte past the limit tells a larger download from one that ends
+    // exactly there.
+    let copied = io::copy(&mut reader.take(limit.saturating_add(1)), &mut file)
         .with_context(|| format!("could not write {}", path.display()))?;
+    if copied > limit {
+        bail!(
+            "{} is larger than {limit} bytes; not keeping a cut-off copy",
+            path.display()
+        );
+    }
     Ok(())
 }
 
@@ -311,6 +337,32 @@ sha256 = "{sha}"
         let mut open = |_: &str| -> Result<Box<dyn Read>> { Ok(Box::new(Cursor::new(b"other"))) };
         let err = run_with(root.path(), &mut open).unwrap_err();
         assert!(err.to_string().contains("checksum mismatch"), "{err}");
+    }
+
+    #[test]
+    fn a_source_larger_than_the_limit_stops_the_run_and_is_not_kept() {
+        // The sources are "source", 6 bytes: at the limit they are kept.
+        let root = workspace(b"build");
+        let body = |source: &'static [u8]| {
+            move |url: &str| -> Result<Box<dyn Read>> {
+                let body: &[u8] = if url.contains("/releases/download/") {
+                    b"build"
+                } else {
+                    source
+                };
+                Ok(Box::new(Cursor::new(body)))
+            }
+        };
+        let dest = run_limited(root.path(), &mut body(b"source"), 6).unwrap();
+        let source = dest.join("ffmpeg-n9.1-7-gb19b76de55-source.tar.gz");
+        assert_eq!(fs::read(&source).unwrap(), b"source");
+        fs::remove_file(dest.join("SHA256SUMS")).unwrap();
+
+        // One byte more is refused, not cut off, and nothing is listed.
+        let err = run_limited(root.path(), &mut body(b"source!"), 6).unwrap_err();
+        assert!(err.to_string().contains("larger than 6 bytes"), "{err:#}");
+        assert!(!source.exists(), "the cut-off copy is removed");
+        assert!(!dest.join("SHA256SUMS").exists());
     }
 
     #[test]
