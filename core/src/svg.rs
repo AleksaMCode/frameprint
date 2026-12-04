@@ -9,7 +9,7 @@ use std::f64::consts::TAU;
 use std::fmt::Write as _;
 
 use crate::colour::Srgb8;
-use crate::metadata::{Metadata, escape};
+use crate::metadata::{Metadata, escape, xml_char};
 use crate::render::{
     Error, Geometry, Grid, Heights, Layout, RingWidths, Size, Spiral, check_size, ring_order,
     ring_reach,
@@ -75,10 +75,12 @@ pub fn describe(svg: &str, metadata: &Metadata) -> String {
 }
 
 /// `text` made fit for a comment, which may not hold `--`: a space between
-/// every two hyphens in a row, so `---` becomes `- - -`.
+/// every two hyphens in a row, so `---` becomes `- - -`. Characters XML
+/// forbids become U+FFFD (see [`xml_char`]); markup characters stay as
+/// they are, since a comment holds only text.
 fn comment_text(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
-    for character in text.chars() {
+    for character in text.chars().map(xml_char) {
         if character == '-' && kept.ends_with('-') {
             kept.push(' ');
         }
@@ -1365,6 +1367,38 @@ mod tests {
         // Ordinary names are kept as they are.
         assert_eq!(commented("frameprint 1.0.0"), "frameprint 1.0.0");
         assert_eq!(commented("frameprint 1.0.0-rc.1"), "frameprint 1.0.0-rc.1");
+    }
+
+    #[test]
+    fn characters_xml_forbids_are_replaced_in_the_program_s_comment() {
+        let commented = |software: &str| {
+            let metadata = Metadata {
+                title: "film".to_owned(),
+                software: software.to_owned(),
+                description: "a barcode".to_owned(),
+            };
+            let svg = describe(
+                "<svg xmlns=\"http://www.w3.org/2000/svg\">\n</svg>\n",
+                &metadata,
+            );
+            assert!(roxmltree::Document::parse(&svg).is_ok(), "{svg:?}");
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            document
+                .root()
+                .children()
+                .find_map(|node| node.is_comment().then(|| node.text()).flatten())
+                .unwrap()
+                .to_owned()
+        };
+        assert_eq!(
+            commented("tool\u{0}\u{1}\u{1f}\u{fffe}\u{ffff} 1"),
+            " Made with tool\u{fffd}\u{fffd}\u{fffd}\u{fffd}\u{fffd} 1 "
+        );
+        // Tabs and line breaks are allowed; a comment holds markup as text.
+        assert_eq!(
+            commented("a\tb\nc & <d> é 🎬"),
+            " Made with a\tb\nc & <d> é 🎬 "
+        );
     }
 
     #[test]

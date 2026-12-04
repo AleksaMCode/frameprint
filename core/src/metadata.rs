@@ -113,12 +113,21 @@ pub(crate) fn escape(text: &str) -> String {
             '&' => escaped.push_str("&amp;"),
             '<' => escaped.push_str("&lt;"),
             '>' => escaped.push_str("&gt;"),
-            '\t' | '\n' | '\r' => escaped.push(character),
-            '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => escaped.push(char::REPLACEMENT_CHARACTER),
-            _ => escaped.push(character),
+            _ => escaped.push(xml_char(character)),
         }
     }
     escaped
+}
+
+/// `character`, or U+FFFD, the replacement character, for one XML 1.0
+/// forbids anywhere, even as a character reference: most control
+/// characters, U+FFFE and U+FFFF. Tabs and line breaks are allowed.
+pub(crate) const fn xml_char(character: char) -> char {
+    match character {
+        '\t' | '\n' | '\r' => character,
+        '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}' => char::REPLACEMENT_CHARACTER,
+        _ => character,
+    }
 }
 
 /// E.g. `A movie barcode of film.mkv (2:00:00): 1920 stripes in a strip,
