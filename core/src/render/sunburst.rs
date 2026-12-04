@@ -236,7 +236,8 @@ impl Sunburst {
     /// The rays whose angle reaches the pixel with its top left corner at
     /// (`left`, `top`), and perhaps one either side: every ray for a pixel
     /// holding the centre, else those between its corners' angles, in two
-    /// runs where it crosses the line from the centre to 12 o'clock.
+    /// runs where it crosses the line from the centre to 12 o'clock. Each
+    /// ray is in at most one run.
     fn stripes_by(&self, left: f64, top: f64) -> [Range<usize>; 2] {
         let slack = 1e-9_f64;
         let stripes = self.bars.len();
@@ -261,10 +262,11 @@ impl Sunburst {
                 stripes,
             )
         };
-        if across && bottom < centre_y {
+        if across && bottom < centre_y && stripes > 1 {
             // Above the centre, across 12 o'clock: from the left corners'
             // angles (late in the turn) to the end, and from the start to
-            // the right corners' angles.
+            // the right corners' angles. One ray is the whole turn, both
+            // sides of the seam, so it is listed once, below.
             let from = first(&mut angles.into_iter().filter(|&angle| angle >= 0.5_f64));
             let to = last(&mut angles.into_iter().filter(|&angle| angle < 0.5_f64));
             return [from..stripes, 0..to + 1];
@@ -452,7 +454,12 @@ mod tests {
     #[test]
     fn each_ray_s_share_of_a_pixel_is_what_fine_sampling_finds() {
         const POINTS: u32 = 64;
-        for (width, height, hole, stripes) in [(1, 1, 20, 7), (9, 7, 0, 12), (12, 12, 30, 40)] {
+        for (width, height, hole, stripes) in [
+            (1, 1, 20, 7),
+            (9, 7, 0, 12),
+            (12, 12, 30, 40),
+            (21, 21, 40, 1),
+        ] {
             let colours: Vec<Srgb8> = (0..stripes)
                 .map(|i: u32| {
                     let grey = u8::try_from(i * 97 % 256).unwrap();
@@ -488,6 +495,36 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn one_ray_is_counted_once_at_twelve_o_clock() {
+        // 21 × 21, 40% hole (radius 4.2), one ray: the whole turn. Pixel
+        // (10, 6) sits on the line from the centre to 12 o'clock, where the
+        // turn wraps, and the hole's edge crosses it. The one ray is listed
+        // once, and the pixel is as opaque as the share of it outside the
+        // hole, found by sampling it finely.
+        const POINTS: u32 = 256;
+        let ray = Sunburst::new(Geometry::new(21, 21, 40), vec![1.0]);
+        let [first, second] = ray.stripes_by(10.0, 6.0);
+        assert_eq!((first, second), (0..1, 0..0));
+        let mut inside = 0;
+        for row in 0..POINTS {
+            for column in 0..POINTS {
+                let at = |i: u32| (f64::from(i) + 0.5) / f64::from(POINTS);
+                if ray.stripe_at(10.0 + at(column), 6.0 + at(row)).is_some() {
+                    inside += 1;
+                }
+            }
+        }
+        let share = f64::from(inside) / f64::from(POINTS * POINTS);
+        assert!(share > 0.1 && share < 0.9, "{share}");
+        let image = sunburst(&[RED], 21, 21, 40).unwrap();
+        let alpha = f64::from(image.alpha(10, 6).unwrap());
+        assert!((alpha - share * 255.0).abs() <= 2.0, "{alpha} for {share}");
+        // More rays still split there: the last ones, then the first.
+        let two = Sunburst::new(Geometry::new(21, 21, 40), vec![1.0, 1.0]);
+        assert_eq!(two.stripes_by(10.0, 6.0), [1..2, 0..1]);
     }
 
     #[test]
