@@ -710,13 +710,8 @@ fn a_quick_trim_keeps_its_own_timeline_between_keyframes() {
             .unwrap()
             .iter()
             .map(|stripe| {
-                let colour = stripe["colour"].as_str().unwrap();
-                let channel = |at: usize| u8::from_str_radix(&colour[at..at + 2], 16).unwrap();
-                if channel(1) > channel(5) {
-                    "red"
-                } else {
-                    "blue"
-                }
+                let [red, _, blue] = channels(stripe["colour"].as_str().unwrap());
+                if red > blue { "red" } else { "blue" }
             })
             .collect()
     };
@@ -768,8 +763,7 @@ fn a_trim_keeps_every_frame_before_its_end_and_none_at_it() {
     );
     // Named by the strongest channel: YUV moves the colours a little.
     let name = |colour: &str| {
-        let channel = |at: usize| u8::from_str_radix(&colour[at..at + 2], 16).unwrap();
-        let (r, g, b) = (channel(1), channel(3), channel(5));
+        let [r, g, b] = channels(colour);
         if r > g.max(b) {
             "red"
         } else if g > b {
@@ -810,6 +804,33 @@ fn a_trim_keeps_every_frame_before_its_end_and_none_at_it() {
             .collect();
         assert_eq!(colours, expected, "from {start} to {end}");
     }
+}
+
+/// The red, green and blue of a `#rrggbb` colour.
+fn channels(colour: &str) -> [u8; 3] {
+    assert!(
+        colour.len() == 7 && colour.starts_with('#'),
+        "not #rrggbb: {colour}"
+    );
+    [1, 3, 5].map(|at| u8::from_str_radix(&colour[at..at + 2], 16).unwrap())
+}
+
+/// True when every channel of `colour` is above 0xf0: white, give or take
+/// what lossy video does to it.
+fn near_white(colour: &str) -> bool {
+    channels(colour).iter().all(|&channel| channel > 0xf0)
+}
+
+#[test]
+fn colours_are_compared_channel_by_channel() {
+    assert_eq!(channels("#ff8001"), [0xff, 0x80, 0x01]);
+    assert!(near_white("#ffffff"));
+    assert!(near_white("#f1fef9"));
+    // As text, pure red sorts after "#f0f0f0"; it is far from white.
+    assert!("#ff0000" > "#f0f0f0");
+    assert!(!near_white("#ff0000"));
+    assert!(!near_white("#f0ffff"));
+    assert!(!near_white("#ffff00"));
 }
 
 #[test]
@@ -867,17 +888,17 @@ fn bars_are_found_in_the_trimmed_part_only() {
             let (crop, colours) = run(&extra);
             assert_eq!(crop, bars, "{name}, quick: {quick:?}");
             for colour in &colours {
-                assert!(
-                    colour.as_str() > "#f0f0f0",
-                    "{name}: {colour}, quick: {quick:?}"
-                );
+                assert!(near_white(colour), "{name}: {colour}, quick: {quick:?}");
             }
         }
         // The whole video still keeps the full frame its first half needs,
         // so the bars darken the second half.
         let (crop, colours) = run(&[]);
         assert_eq!(crop, serde_json::Value::Null, "{name}");
-        assert!(colours[1].as_str() < "#e0e0e0", "{name}: {colours:?}");
+        assert!(
+            channels(&colours[1]).iter().all(|&channel| channel < 0xe0),
+            "{name}: {colours:?}"
+        );
     }
 }
 
@@ -916,7 +937,7 @@ fn bars_are_found_in_a_trimmed_part_without_a_keyframe() {
         );
         for stripe in json["stripes"].as_array().unwrap() {
             let colour = stripe["colour"].as_str().unwrap();
-            assert!(colour > "#f0f0f0", "{colour}, quick: {quick:?}");
+            assert!(near_white(colour), "{colour}, quick: {quick:?}");
         }
     }
 }
