@@ -2,8 +2,8 @@
 //!
 //! Neighbouring stripes of the same colour become one shape, and every
 //! number is written with a fixed number of decimals (three, or more for a
-//! grid whose rows are thinner than a pixel), so the same barcode always
-//! gives the same text.
+//! grid whose rows or rectangles are thinner than a pixel), so the same
+//! barcode always gives the same text.
 
 use std::f64::consts::TAU;
 use std::fmt::Write as _;
@@ -355,21 +355,38 @@ fn squares(colours: &[Srgb8], size: Size) -> String {
 fn grid(colours: &[Srgb8], duration_ms: u64, size: Size, row_seconds: u32) -> String {
     let grid = Grid::new(size.width, size.height, row_seconds, duration_ms);
     let mut svg = header(size, &format!("0 0 {} {}", size.width, size.height), "");
-    let decimals = decimals_for(grid.pitch);
-    let num = |value: f64| num_to(value, decimals);
-    let height = num(grid.row_height());
     let pieces = band_pieces(colours);
-    for row in 0..grid.rows {
+    // Each row's rectangles as (left, right, colour).
+    let rectangles = |row: u32| {
         let (row_start, row_end) = grid.row_shares(row);
-        let y = num(grid.row_top(row));
-        for &(start, end, colour) in row_pieces(&pieces, row_start, row_end) {
-            let left = grid.x_of(row, start.max(row_start));
-            let right = grid.x_of(row, end.min(row_end));
+        row_pieces(&pieces, row_start, row_end)
+            .iter()
+            .map(move |&(start, end, colour)| {
+                (
+                    grid.x_of(row, start.max(row_start)),
+                    grid.x_of(row, end.min(row_end)),
+                    colour,
+                )
+            })
+    };
+    // Rows and rectangles are written as closely as the thinnest row and
+    // the narrowest rectangle need: a short film in long rows leaves
+    // rectangles far narrower than a thousandth of a pixel.
+    let narrowest = (0..grid.rows)
+        .flat_map(rectangles)
+        .map(|(left, right, _)| right - left)
+        .filter(|&width| width > 0.0_f64)
+        .fold(f64::INFINITY, f64::min);
+    let (down, across) = (decimals_for(grid.pitch), decimals_for(narrowest));
+    let height = num_to(grid.row_height(), down);
+    for row in 0..grid.rows {
+        let y = num_to(grid.row_top(row), down);
+        for (left, right, colour) in rectangles(row) {
             let _ = writeln!(
                 svg,
                 "<rect x=\"{}\" y=\"{y}\" width=\"{}\" height=\"{height}\" fill=\"{colour}\"/>",
-                num(left),
-                num(right - left)
+                num_to(left, across),
+                num_to(right - left, across)
             );
         }
     }
@@ -1216,6 +1233,51 @@ mod tests {
             row += 1;
         }
         assert_eq!(row, 1800, "red fills the first half hour");
+    }
+
+    #[test]
+    fn rectangles_narrower_than_a_thousandth_keep_their_width_and_place() {
+        // Two seconds in an hour-long row on 1 × 100: red the first second,
+        // blue the next, each 1 / 3600 of the width (about 0.00028), while
+        // the rows are 100 high and need no more than three decimals.
+        let size = screen(1, 100);
+        let svg = draw(
+            &[RED, BLUE],
+            2_000,
+            Layout::Grid { row_seconds: 3600 },
+            size,
+        )
+        .unwrap();
+        let grid = Grid::new(1, 100, 3600, 2_000);
+        let attribute = |line: &str, name: &str| -> f64 {
+            line.split(&format!(" {name}=\""))
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let rects: Vec<&str> = svg.lines().filter(|l| l.starts_with("<rect ")).collect();
+        assert_eq!(rects.len(), 2, "{svg}");
+        let second = 1.0 / 3600.0;
+        // Red reaches on under half of blue; blue ends with the film.
+        for (line, left, width) in [(rects[0], 0.0, 1.5 * second), (rects[1], second, second)] {
+            assert!(
+                (attribute(line, "x") - left).abs() < second / 1000.0,
+                "{line}"
+            );
+            assert!(
+                (attribute(line, "width") - width).abs() < second / 1000.0,
+                "{line}"
+            );
+        }
+        assert!(
+            (grid.x_of(0, 0.5) - second).abs() < 1e-12,
+            "the film's middle is a second in"
+        );
+        // Rows keep the precision their own pitch needs.
+        assert!(rects[0].contains(" y=\"0\" "), "{}", rects[0]);
+        assert!(rects[0].contains(" height=\"100\" "), "{}", rects[0]);
     }
 
     #[test]
