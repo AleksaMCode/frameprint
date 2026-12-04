@@ -55,10 +55,17 @@ audit-cargo: ## Check Cargo.lock against the RustSec advisory database
 fetch-ffmpeg: ## Download the pinned LGPL FFmpeg build into app/src-tauri/binaries/
 	$(CARGO) xtask fetch-ffmpeg
 
-$(APP)/node_modules: $(APP)/package-lock.json
-	$(NPM) --prefix $(APP) ci
+# npm ci empties node_modules before installing, so a failed install leaves
+# a folder newer than the lock file but incomplete. The stamp is written only
+# once it succeeds, and the next npm ci removes it with the rest, so after a
+# failure the install runs again.
+NODE_STAMP := $(APP)/node_modules/.make-installed
 
-app-deps: $(APP)/node_modules ## Install the app's frontend packages (from package-lock.json)
+$(NODE_STAMP): $(APP)/package-lock.json
+	$(NPM) --prefix $(APP) ci
+	touch $@
+
+app-deps: $(NODE_STAMP) ## Install the app's frontend packages (from package-lock.json)
 
 # On Linux, Chromium also needs system libraries, which take sudo to install,
 # so `make test` only checks for them and says how to get them.
