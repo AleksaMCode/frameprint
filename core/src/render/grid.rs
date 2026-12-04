@@ -122,6 +122,11 @@ impl Grid {
     /// (`left`, `top`), of `stripes`: in every row crossing the pixel, the
     /// part of its height the row covers times the part of its width the
     /// stripe fills there.
+    ///
+    /// Rows far thinner than a pixel can number thousands in one, so a run
+    /// of rows wholly inside the pixel whose part of it lies in one stripe
+    /// is added at once (see [`Grid::whole_rows_in`]); rows the pixel's
+    /// edge cuts, or a stripe border crosses, are measured one by one.
     fn cover(&self, left: f64, top: f64, stripes: usize, add: &mut dyn FnMut(usize, f64)) {
         let (right, bottom) = (left + 1.0_f64, top + 1.0_f64);
         let count = count_f64(stripes);
@@ -130,26 +135,88 @@ impl Grid {
             clippy::cast_sign_loss,
             reason = "a row number: not negative, and rows past the last are skipped"
         )]
-        let first_row = (top / self.pitch).floor().max(0.0_f64) as u32;
-        for row in first_row..self.rows {
+        let mut row = (top / self.pitch).floor().max(0.0_f64) as u32;
+        while row < self.rows {
             let row_top = self.row_top(row);
             if row_top >= bottom {
                 break;
+            }
+            if let Some((stripe, rows)) =
+                self.whole_rows_in(row, (left, top, right, bottom), stripes)
+            {
+                add(stripe, (right - left) * self.row_height() * f64::from(rows));
+                row += rows;
+                continue;
             }
             let down = overlap(top, bottom, row_top, row_top + self.row_height());
             let (row_start, row_end) = self.row_shares(row);
             let share_at = |x: f64| (f64::from(row) + x / self.width) / self.film_rows;
             let (from, to) = (share_at(left).max(row_start), share_at(right).min(row_end));
-            if down <= 0.0_f64 || to <= from {
-                continue;
+            if down > 0.0_f64 && to > from {
+                for stripe in slice_of(from, stripes)..=slice_of(to, stripes) {
+                    let start = count_f64(stripe) / count;
+                    let end = (count_f64(stripe + 1) / count).min(row_end);
+                    let across = overlap(left, right, self.x_of(row, start), self.x_of(row, end));
+                    add(stripe, across * down);
+                }
             }
-            for stripe in slice_of(from, stripes)..=slice_of(to, stripes) {
-                let start = count_f64(stripe) / count;
-                let end = (count_f64(stripe + 1) / count).min(row_end);
-                let across = overlap(left, right, self.x_of(row, start), self.x_of(row, end));
-                add(stripe, across * down);
-            }
+            row += 1;
         }
+    }
+
+    /// The stripe and number of rows, from `row` on, that each lie wholly
+    /// inside the pixel `(left, top, right, bottom)` with their whole part
+    /// of it in that one stripe, before the film ends: each such row covers
+    /// the pixel's width times its own height, all of it that stripe's.
+    /// `None` when `row` itself is not one.
+    fn whole_rows_in(
+        &self,
+        row: u32,
+        (left, top, right, bottom): (f64, f64, f64, f64),
+        stripes: usize,
+    ) -> Option<(usize, u32)> {
+        let count = count_f64(stripes);
+        let share_at = |row: u32, x: f64| (f64::from(row) + x / self.width) / self.film_rows;
+        let stripe = slice_of(share_at(row, left), stripes);
+        let stripe_end = count_f64(stripe + 1) / count;
+        // Row `row` is whole when it is inside the pixel from top to bottom
+        // and its part of the pixel ends by the stripe's end and the film's.
+        let whole = |row: u32| {
+            let row_top = self.row_top(row);
+            let to = share_at(row, right);
+            row < self.rows
+                && row_top >= top
+                && row_top + self.row_height() <= bottom
+                && to <= stripe_end
+                && to <= self.row_shares(row).1
+        };
+        if !whole(row) {
+            return None;
+        }
+        // Each condition gives a last row; the rows up to the nearest one
+        // all meet them all, as both ends of a row's part only move later
+        // from one row to the next. Rounding may put an estimate a row too
+        // far, so the last one is checked as the first was.
+        let along = right / self.width;
+        let last = [
+            f64::from(self.rows - 1),
+            (bottom - self.row_height()) / self.pitch,
+            stripe_end * self.film_rows - along,
+            self.film_rows - along,
+        ]
+        .into_iter()
+        .fold(f64::INFINITY, f64::min)
+        .floor();
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "clamped to the rows that exist"
+        )]
+        let mut last = last.clamp(f64::from(row), f64::from(self.rows - 1)) as u32;
+        while last > row && !whole(last) {
+            last -= 1;
+        }
+        Some((stripe, last - row + 1))
     }
 
     /// The top of row `row`.
@@ -403,6 +470,85 @@ mod tests {
         assert!(!g.near_an_edge(10.5, 0.5, 2));
         assert!(!g.near_an_edge(10.5, 77.5, 2));
         assert!(g.near_an_edge(10.5, 18.5, 2));
+    }
+
+    /// [`Grid::cover`] the plain way: every row crossing the pixel on its
+    /// own, each stripe in it by its exact overlap.
+    fn cover_row_by_row(g: &Grid, left: f64, top: f64, stripes: usize) -> Vec<f64> {
+        let mut shares = vec![0.0; stripes];
+        let (right, bottom) = (left + 1.0, top + 1.0);
+        let count = count_f64(stripes);
+        for row in 0..g.rows {
+            let row_top = g.row_top(row);
+            let down = overlap(top, bottom, row_top, row_top + g.row_height());
+            let (row_start, row_end) = g.row_shares(row);
+            let share_at = |x: f64| (f64::from(row) + x / g.width) / g.film_rows;
+            let (from, to) = (share_at(left).max(row_start), share_at(right).min(row_end));
+            if down <= 0.0 || to <= from {
+                continue;
+            }
+            for stripe in slice_of(from, stripes)..=slice_of(to, stripes) {
+                let start = count_f64(stripe) / count;
+                let end = (count_f64(stripe + 1) / count).min(row_end);
+                let across = overlap(left, right, g.x_of(row, start), g.x_of(row, end));
+                *shares.get_mut(stripe).unwrap() += across * down;
+            }
+        }
+        shares
+    }
+
+    #[test]
+    fn whole_rows_in_one_stripe_are_added_together() {
+        // Four hours in one-second rows on 32768 × 1: 14 400 rows inside
+        // every pixel, all in the one stripe. They are reported together,
+        // not one by one; a row the pixel's bottom cuts may be on its own.
+        let g = Grid::new(32_768, 1, 1, 14_400_000);
+        let mut reports = 0;
+        let mut total = 0.0;
+        g.cover(100.0, 0.0, 1, &mut |stripe, share| {
+            assert_eq!(stripe, 0);
+            reports += 1;
+            total += share;
+        });
+        assert!(reports <= 2, "{reports} reports");
+        // Nine tenths of every pitch is row: 14 400 × 0.9 / 14 399.9.
+        assert!(close(total, 14_400.0 * 0.9 / 14_399.9), "{total}");
+    }
+
+    #[test]
+    fn adding_rows_together_changes_no_share() {
+        // Rows thinner than a pixel, with stripe borders inside a pixel's
+        // rows, between them, and the film ending part way along a row.
+        for (width, height, row_seconds, duration_ms, stripes) in [
+            (1, 1, 1, 1_000, 1),
+            (7, 5, 1, 3_500, 2),
+            (40, 30, 1, 2_160_000, 1000),
+            (40, 30, 1, 2_160_500, 7),
+            (64, 3, 1, 54_000, 300),
+            (5, 2, 1, 7_200_250, 3),
+            (3, 1, 1, 100_000, 100),
+            (3, 1, 1, 100_000, 33),
+            (33, 17, 300, 7_260_000, 5),
+        ] {
+            let g = Grid::new(width, height, row_seconds, duration_ms);
+            for y in 0..height {
+                for x in 0..width {
+                    let (left, top) = (f64::from(x), f64::from(y));
+                    let mut shares = vec![0.0; stripes];
+                    g.cover(left, top, stripes, &mut |stripe, share| {
+                        shares[stripe] += share;
+                    });
+                    let expected = cover_row_by_row(&g, left, top, stripes);
+                    for (stripe, (share, expected)) in shares.iter().zip(&expected).enumerate() {
+                        assert!(
+                            (share - expected).abs() < 1e-9,
+                            "{width}×{height}, {duration_ms} ms, {stripes} stripes, \
+                             pixel ({x}, {y}), stripe {stripe}: {share} but {expected}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
