@@ -1,6 +1,5 @@
 //! Packing a folder into a zip or tar.gz file, and the `SHA256SUMS` file.
 
-use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
@@ -133,11 +132,34 @@ pub fn write_checksums(dir: &Path) -> Result<PathBuf> {
             };
             hasher.update(chunk);
         }
-        let _ = writeln!(lines, "{}  {name}", hex::encode(hasher.finalize()));
+        lines.push_str(&checksum_line(&hex::encode(hasher.finalize()), &name));
     }
     let dest = dir.join(CHECKSUMS);
     fs::write(&dest, lines).with_context(|| format!("could not write {}", dest.display()))?;
     Ok(dest)
+}
+
+/// The `SHA256SUMS` line for a file `name` with the hex `digest`, as GNU
+/// `sha256sum` writes it. A name holding a backslash, a line feed or a
+/// carriage return has them escaped (`\\`, `\n`, `\r`) and the line starts
+/// with a backslash, which tells `sha256sum -c` to read them back; without
+/// that, a line break would split the line in two. Other names are written
+/// as they are.
+fn checksum_line(digest: &str, name: &str) -> String {
+    if !name.contains(['\\', '\n', '\r']) {
+        return format!("{digest}  {name}\n");
+    }
+    let mut line = format!("\\{digest}  ");
+    for character in name.chars() {
+        match character {
+            '\\' => line.push_str("\\\\"),
+            '\n' => line.push_str("\\n"),
+            '\r' => line.push_str("\\r"),
+            _ => line.push(character),
+        }
+    }
+    line.push('\n');
+    line
 }
 
 /// Every file and folder below `dir`, parents before their contents, sorted.
@@ -299,6 +321,44 @@ mod tests {
             fs::read_to_string(path).unwrap(),
             "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  a.exe\n\
              3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d  b.deb\n"
+        );
+    }
+
+    /// The digests of `x`, `y` and `z`.
+    const X: &str = "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881";
+    const Y: &str = "a1fce4363854ff888cff4b8e7875d600c2682390412a8cf79b37d0b11148b0fa";
+    const Z: &str = "594e519ae499312b29433b7dd8a97ff068defcba9755b6d5d00e84c524d67b06";
+
+    #[test]
+    fn names_are_escaped_as_gnu_sha256sum_writes_them() {
+        // Byte for byte what GNU coreutils 9.4's sha256sum writes for these
+        // names, and reads back with --check.
+        assert_eq!(checksum_line(X, "a\nb.zip"), format!("\\{X}  a\\nb.zip\n"));
+        assert_eq!(
+            checksum_line(Y, "back\\slash.zip"),
+            format!("\\{Y}  back\\\\slash.zip\n")
+        );
+        assert_eq!(
+            checksum_line(Z, "cr\rx.zip"),
+            format!("\\{Z}  cr\\rx.zip\n")
+        );
+        // Ordinary names stay as they are, spaces and all.
+        assert_eq!(
+            checksum_line(X, "frameprint 1.0 setup.exe"),
+            format!("{X}  frameprint 1.0 setup.exe\n")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_with_a_line_break_stays_on_one_line() {
+        let tmp = TempDir::new().unwrap();
+        fs::write(tmp.path().join("a\nb.zip"), b"x").unwrap();
+        fs::write(tmp.path().join("plain.zip"), b"x").unwrap();
+        let path = write_checksums(tmp.path()).unwrap();
+        assert_eq!(
+            fs::read_to_string(path).unwrap(),
+            format!("\\{X}  a\\nb.zip\n{X}  plain.zip\n")
         );
     }
 
