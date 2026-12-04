@@ -716,6 +716,58 @@ fn a_trimmed_part_shows_every_frame_on_screen_during_it() {
 }
 
 #[test]
+fn no_frame_from_after_a_trimmed_part_s_end_is_shown() {
+    use frameprint_core::barcode::{self, CropMode, Mode, Options};
+    use frameprint_core::trim::{TimePoint, Trim};
+    let Some(tools) = tools() else { return };
+    // One frame a second: red at 0 s, blue at 1 s, lime at 2 s, white at
+    // 3 s, each a keyframe.
+    let clip = tools.make_clip(
+        "four-seconds-to-trim.mkv",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=black:s=16x9:r=1:d=4,format=gbrp,geq=\
+             r='255*(lt(T,1)+gte(T,3))':\
+             g='255*gte(T,2)':\
+             b='255*(gte(T,1)*lt(T,2)+gte(T,3))'",
+            "-c:v",
+            "ffv1",
+        ],
+    );
+    let barcode_tools = barcode::Tools {
+        ffmpeg: tools.ffmpeg.clone(),
+        ffprobe: tools.ffprobe.clone(),
+    };
+    for (mode, start, end, colours) in [
+        // 750 to 1800 ms: two frames. Shifted by the start, lime at 2 s is
+        // at 1.25 s, which the fps filter rounds to the second frame, but
+        // it only starts after the part's end. Blue is on screen until
+        // then.
+        (Mode::Full, 750, 1800, vec![BLUE, BLUE]),
+        // Red is still on screen at the start, so it is kept.
+        (Mode::Full, 250, 1500, vec![RED, BLUE]),
+        // Keyframes only: lime is a keyframe after the end, and never
+        // shown either.
+        (Mode::Quick, 750, 1800, vec![RED, BLUE]),
+    ] {
+        let options = Options {
+            crop: CropMode::Off,
+            mode,
+            trim: Trim {
+                start: Some(TimePoint::FromStart(start)),
+                end: Some(TimePoint::FromStart(end)),
+            },
+            ..Options::new(u32::try_from(colours.len()).unwrap())
+        };
+        let barcode = barcode::compute(&barcode_tools, &clip, &options, &mut |_| {})
+            .unwrap_or_else(|err| panic!("{mode} from {start} to {end} ms: {err}"));
+        assert_eq!(barcode.colours, colours, "{mode} from {start} to {end} ms");
+    }
+}
+
+#[test]
 fn a_part_keeps_exactly_its_own_frames_on_a_fine_clock() {
     let Some(tools) = tools() else { return };
     // Keyframes on a microsecond clock: red at 0, blue at 999.75 ms, just

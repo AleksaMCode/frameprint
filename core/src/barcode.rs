@@ -21,7 +21,8 @@ use crate::colour::{LinearMean, LinearRgb, Oklab, Srgb8};
 use crate::dominant::{self, Cluster, Sampler};
 use crate::trim::Trim;
 use crate::video::{
-    self, ChunkPlan, Crop, Frame, FrameRequest, Progress, detect_crop, probe, read_frames,
+    self, ChunkPlan, Clock, Crop, Frame, FrameRequest, Part, Progress, detect_crop, probe,
+    read_frames,
 };
 
 /// Most stripes a barcode may have: far more than any image is wide, and
@@ -483,6 +484,8 @@ struct Decoding {
     expected: u64,
     /// See [`FrameRequest::keyframes_only`].
     keyframes_only: Option<u64>,
+    /// The stream's clock, to cut the part's end on exactly.
+    clock: Option<Clock>,
 }
 
 impl Decoding {
@@ -527,6 +530,7 @@ impl Decoding {
             frame_rate,
             expected,
             keyframes_only,
+            clock: info.clock,
         })
     }
 
@@ -547,7 +551,15 @@ impl Decoding {
             frame_limit: (self.trimmed && self.keyframes_only.is_none())
                 .then(|| u32::try_from(self.expected).unwrap_or(u32::MAX)),
             keyframes_only: self.keyframes_only,
-            within: None,
+            // Source frames from the end on are dropped before the fps
+            // filter, which rounds each frame to the nearest output time
+            // and so could show one starting after the end. Nothing is cut
+            // at the start: the frame on screen there comes from before it.
+            within: self.trimmed.then_some(Part {
+                start_ms: 0,
+                end_ms: self.end_ms,
+                clock: self.clock,
+            }),
         }
     }
 }
