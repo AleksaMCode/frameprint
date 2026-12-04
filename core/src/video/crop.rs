@@ -10,8 +10,8 @@
 //!    in a keyframe. For a trimmed video the points are spread over the part
 //!    used instead, and frames from outside it are ignored, so framing the
 //!    barcode never shows cannot stop its bars from being cropped. A sample
-//!    no keyframe reaches (in a part with no keyframe of its own) decodes a
-//!    few ordinary frames from its start instead.
+//!    with no keyframe of the part on screen at its start (before the part's
+//!    first keyframe) decodes a few ordinary frames from its start instead.
 //! 2. In each frame, a row is picture if its average brightness is above a
 //!    small threshold; columns are then measured within those rows. That
 //!    gives the frame's picture box. All-black frames give nothing.
@@ -265,10 +265,11 @@ fn scale_axis(start: u32, length: u32, reduced: u32, full: u32) -> (u32, u32) {
 /// Decodes one sample and returns the union of its frames' picture boxes,
 /// using only frames from `span_ms` when given.
 ///
-/// Keyframes are decoded first. When none reaches the sample (a part of the
-/// video with no keyframe of its own, whose keyframe before it is dropped
-/// as outside the part), the sample decodes ordinary frames from its start
-/// instead, still only from the part and still only a few.
+/// Keyframes are decoded first: the one on screen at the sample's start,
+/// which a trimmed part must hold. When the part has none by then (its
+/// keyframe before the sample is outside it, and the next may look nothing
+/// like the frames before it), the sample decodes ordinary frames from its
+/// start instead, still only from the part and still only a few.
 fn sample(
     ffmpeg: &Path,
     input: &Path,
@@ -287,9 +288,17 @@ fn sample(
         start_ms: Some(start_ms),
         frame_limit: Some(FRAMES_PER_SAMPLE),
         keyframes_only,
-        within: span_ms.map(|(start_ms, end_ms)| Part {
-            start_ms,
-            end_ms,
+        within: span_ms.map(|(part_start, part_end)| Part {
+            start_ms: part_start,
+            // Keyframes only from the part up to the sample's own time (to
+            // the millisecond it is given in). Without the one on screen
+            // then, the first later keyframe would be repeated back to the
+            // sample's start and stand for frames it may not look like.
+            end_ms: if keyframes_only.is_some() {
+                part_end.min(start_ms.saturating_add(1))
+            } else {
+                part_end
+            },
             clock: info.clock,
         }),
     };

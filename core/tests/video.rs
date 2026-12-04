@@ -866,6 +866,57 @@ fn crop_is_found_when_samples_fall_after_the_last_keyframe() {
 }
 
 #[test]
+fn a_later_keyframe_never_stands_for_an_earlier_crop_sample() {
+    let Some(tools) = tools() else { return };
+    // 25 fps: the whole frame is picture until 1.4 s, letterboxed from
+    // then on, with keyframes only at 0 and 1.4 s. Trimmed to 0.5–1.5 s,
+    // the samples at 0.55 and 1 s see no keyframe of the part on screen:
+    // the one at 0 is outside it, and the one at 1.4 s comes later and is
+    // letterboxed. They must look at ordinary frames, which fill the frame,
+    // so nothing may be cropped.
+    let clip = tools.make_clip(
+        "letterboxed-from-the-second-keyframe.mp4",
+        &[
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=320x180:r=25:d=1.4",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=white:s=320x136:r=25:d=0.6,pad=320:180:0:22",
+            "-filter_complex",
+            "[0][1]concat=n=2:v=1",
+            "-c:v",
+            "mpeg4",
+            "-q:v",
+            "2",
+            "-g",
+            "1000",
+            "-sc_threshold",
+            "1000000000",
+            "-force_key_frames",
+            "expr:eq(n,0)+eq(n,35)",
+            "-pix_fmt",
+            "yuv420p",
+        ],
+    );
+    let info = probe(&tools.ffprobe, &clip).unwrap();
+    assert_eq!(
+        detect_crop(&tools.ffmpeg, &clip, &info, Some((500, 1500))).unwrap(),
+        None
+    );
+    // From 1.4 s on, the keyframe there is on screen for every sample, and
+    // the letterbox is found.
+    let found = detect_crop(&tools.ffmpeg, &clip, &info, Some((1400, 2000)))
+        .unwrap()
+        .expect("the bars must be found");
+    assert_eq!((found.x, found.width), (0, 320));
+    assert!((21..=22).contains(&found.y), "{found}");
+    assert!((136..=138).contains(&found.height), "{found}");
+}
+
+#[test]
 fn quick_stripes_never_show_a_later_keyframe() {
     use frameprint_core::barcode::Mode;
     let Some(tools) = tools() else { return };
