@@ -10,6 +10,7 @@
 [![Code style (TS): Prettier](https://img.shields.io/badge/code%20style%20(ts)-prettier-ff69b4.svg?logo=prettier)](https://github.com/prettier/prettier)
 ![](https://img.shields.io/github/v/release/AleksaMCode/frameprint)
 [![CI](https://github.com/AleksaMCode/frameprint/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/AleksaMCode/frameprint/actions/workflows/ci.yml)
+[![Audit](https://github.com/AleksaMCode/frameprint/actions/workflows/audit.yml/badge.svg?branch=main)](https://github.com/AleksaMCode/frameprint/actions/workflows/audit.yml)
 [![codecov](https://codecov.io/gh/AleksaMCode/frameprint/branch/main/graph/badge.svg)](https://codecov.io/gh/AleksaMCode/frameprint)
 
 Turns a film into a *film barcode*: every slice of time becomes one coloured stripe, laid out as a single image.
