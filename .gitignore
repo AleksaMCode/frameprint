@@ -41,3 +41,6 @@ app/.vitest/
 
 # Release files built by `cargo xtask package` and `cargo xtask ffmpeg-sources`
 release/
+
+demo*
+animation*
